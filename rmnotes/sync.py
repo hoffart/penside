@@ -1,0 +1,176 @@
+"""One sync run: tablet -> cache -> fresh notes/ tree -> atomic-ish swap -> STATUS.md."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import re
+import shutil
+import time
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+
+from . import convert
+from .config import Config
+from .device import DeviceError, Offline
+from .tree import ScopeError, resolve
+
+log = logging.getLogger(__name__)
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def safe_name(name: str, limit: int = 100) -> str:
+    name = unicodedata.normalize("NFC", name)
+    name = re.sub(r"[\x00-\x1f\x7f/:\\]", "_", name).strip().lstrip(".")
+    return (name[:limit].rstrip() or "untitled")
+
+
+# --- state / status -------------------------------------------------------
+
+def load_state(cfg: Config) -> dict:
+    try:
+        return json.loads((cfg.cache_dir / "state.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(cfg: Config, state: dict) -> None:
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.cache_dir / "state.json.tmp"
+    tmp.write_text(json.dumps(state, indent=1))
+    tmp.replace(cfg.cache_dir / "state.json")
+    write_status_md(cfg, state)
+
+
+def write_status_md(cfg: Config, state: dict) -> None:
+    a, s = state.get("last_attempt", {}), state.get("last_success", {})
+    lines = [
+        "# rmnotes sync status", "",
+        f"- Mirrored tablet folder: {' / '.join(cfg.folder)}",
+        f"- Last successful sync: {s.get('time', 'never')}"
+        + (f" via {s.get('host')} — {s.get('documents')} documents, {s.get('pages')} pages" if s else ""),
+        f"- Last attempt: {a.get('time', 'never')} — {a.get('result', '-')}"
+        + (f": {a['message']}" if a.get("message") else ""),
+        "",
+        "Notes reflect the tablet as of the last successful sync. If that is old, tell the user the data may be stale.",
+    ]
+    cfg.output_dir.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.output_dir / ".STATUS.md.tmp"
+    tmp.write_text("\n".join(lines) + "\n")
+    tmp.replace(cfg.output_dir / "STATUS.md")
+
+
+# --- main -----------------------------------------------------------------
+
+def run(cfg: Config, source, do_ocr: bool = True) -> dict:
+    """Run one sync. Returns the state dict. Raises nothing for offline/device errors."""
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    lock = open(cfg.cache_dir / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log.info("another sync is running; skipping")
+        return load_state(cfg)
+
+    state = load_state(cfg)
+    started = time.monotonic()
+    attempt = {"time": _now()}
+    try:
+        summary = _sync(cfg, source, do_ocr)
+        attempt.update(result="ok", host=source.host)
+        state["last_success"] = {"time": attempt["time"], "host": source.host, **summary,
+                                 "seconds": round(time.monotonic() - started, 1)}
+    except Offline as e:
+        attempt.update(result="offline", message=str(e))
+    except (DeviceError, ScopeError) as e:
+        attempt.update(result="error", message=str(e))
+    except Exception as e:  # keep the old view on anything unexpected
+        log.exception("sync failed")
+        attempt.update(result="error", message=f"{type(e).__name__}: {e}")
+    state["last_attempt"] = attempt
+    save_state(cfg, state)
+    lock.close()
+    return state
+
+
+def _sync(cfg: Config, source, do_ocr: bool) -> dict:
+    source.connect()
+    scratch = cfg.cache_dir / "metadata-scratch"
+    try:
+        metadata = source.list_metadata(scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)  # holds out-of-scope titles; don't keep
+    if not metadata:
+        raise DeviceError("tablet returned no metadata at all; refusing to treat as empty")
+    _root, docs, empty_folders = resolve(metadata, cfg.folder)
+
+    derived_root = cfg.cache_dir / "derived"
+    raw_root = cfg.cache_dir / "raw"
+    changed = 0
+    for doc in docs:
+        dest = derived_root / doc.uuid
+        stamp = {"last_modified": doc.last_modified, "converter": convert.CONVERTER_VERSION, "ocr": do_ocr,
+                 "languages": cfg.languages}
+        stamp_file = dest / "stamp.json"
+        if stamp_file.exists() and json.loads(stamp_file.read_text()) == stamp and (dest / "derived.json").exists():
+            continue
+        changed += 1
+        raw = raw_root / doc.uuid
+        shutil.rmtree(raw, ignore_errors=True)
+        source.fetch_doc(doc.uuid, raw)
+        tmp = derived_root / f".{doc.uuid}.tmp"
+        shutil.rmtree(tmp, ignore_errors=True)
+        convert.convert(raw, doc.uuid, tmp, cfg.languages, do_ocr=do_ocr)
+        (tmp / "stamp.json").write_text(json.dumps(stamp))
+        shutil.rmtree(dest, ignore_errors=True)
+        tmp.rename(dest)
+        shutil.rmtree(raw, ignore_errors=True)  # no native copies kept
+
+    # Build a fresh notes tree.
+    out = cfg.output_dir
+    out.mkdir(parents=True, exist_ok=True)
+    build = out / ".notes.building"
+    shutil.rmtree(build, ignore_errors=True)
+    build.mkdir()
+    used: set[str] = set()
+    index = ["# Notes index", "", f"Mirrored from tablet folder: {' / '.join(cfg.folder)}", ""]
+    pages_total = 0
+    for doc in docs:
+        d = convert.Derived.load(derived_root / doc.uuid / "derived.json")
+        rel = Path(*[safe_name(p) for p in doc.folder], safe_name(doc.name)) if doc.folder else Path(safe_name(doc.name))
+        if str(rel).casefold() in used:
+            rel = rel.with_name(f"{rel.name}--{doc.uuid[:8]}")
+        used.add(str(rel).casefold())
+        target = build / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(derived_root / doc.uuid, target,
+                        ignore=shutil.ignore_patterns("stamp.json", "derived.json"))
+        (target / "note.md").write_text(convert.note_markdown(doc.name, doc.folder, doc.uuid, doc.last_modified, d))
+        pages_total += len(d.pages)
+        index.append(f"- [{' / '.join(doc.folder + [doc.name])}]({rel.as_posix()}/note.md) — {len(d.pages)} page(s)")
+    for folder in empty_folders:
+        index.append(f"- {' / '.join(folder)} (empty folder)")
+    (build / "INDEX.md").write_text("\n".join(index) + "\n")
+
+    # Swap into place; the old tree survives until the new one is complete.
+    live, old = out / "notes", out / ".notes.old"
+    shutil.rmtree(old, ignore_errors=True)
+    if live.exists():
+        live.rename(old)
+    build.rename(live)
+    shutil.rmtree(old, ignore_errors=True)
+
+    # Drop cached renderings of documents no longer in scope.
+    keep = {d.uuid for d in docs}
+    removed = 0
+    if derived_root.exists():
+        for p in derived_root.iterdir():
+            if p.name not in keep:
+                shutil.rmtree(p, ignore_errors=True)
+                removed += 1
+    return {"documents": len(docs), "pages": pages_total, "changed": changed, "removed": removed}

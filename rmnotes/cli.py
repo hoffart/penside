@@ -1,0 +1,107 @@
+"""rmnotes command line."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import plistlib
+import subprocess
+import sys
+from pathlib import Path
+
+from . import config as config_mod
+from . import sync
+from .device import LocalSource, SshSource
+
+LABEL = "org.rmnotes.sync"
+PLIST = Path(f"~/Library/LaunchAgents/{LABEL}.plist").expanduser()
+LOG = Path("~/Library/Logs/rmnotes.log").expanduser()
+
+
+def cmd_init(args) -> int:
+    path = config_mod.CONFIG_PATH
+    if path.exists():
+        print(f"Config already exists: {path}")
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(config_mod.EXAMPLE)
+    print(f"Wrote {path} — edit 'folder' (and 'wifi_host' if you use Wi-Fi).")
+    return 0
+
+
+def cmd_sync(args) -> int:
+    cfg = config_mod.load()
+    source = LocalSource(Path(args.from_dir)) if args.from_dir else SshSource(cfg.hosts, cfg.identity_file)
+    state = sync.run(cfg, source, do_ocr=not args.no_ocr)
+    a, s = state.get("last_attempt", {}), state.get("last_success", {})
+    if a.get("result") == "ok":
+        print(f"ok via {s['host']}: {s['documents']} docs, {s['pages']} pages, "
+              f"{s['changed']} changed, {s['removed']} removed, {s['seconds']}s → {cfg.output_dir / 'notes'}")
+        return 0
+    print(f"{a.get('result')}: {a.get('message', '')}", file=sys.stderr)
+    return 0 if a.get("result") == "offline" else 1
+
+
+def cmd_status(args) -> int:
+    cfg = config_mod.load()
+    status = cfg.output_dir / "STATUS.md"
+    print(status.read_text() if status.exists() else "No sync has run yet.")
+    return 0
+
+
+def cmd_schedule(args) -> int:
+    domain = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
+    if args.action == "remove":
+        PLIST.unlink(missing_ok=True)
+        print("Scheduled sync removed.")
+        return 0
+    config_mod.load()  # fail early on a bad config
+    PLIST.parent.mkdir(parents=True, exist_ok=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+    if "RMNOTES_CONFIG" in os.environ:
+        env["RMNOTES_CONFIG"] = os.environ["RMNOTES_CONFIG"]
+    PLIST.write_bytes(plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [sys.executable, "-m", "rmnotes", "sync"],
+        "StartInterval": args.interval,
+        "RunAtLoad": True,
+        "ProcessType": "Background",
+        "EnvironmentVariables": env,
+        "StandardOutPath": str(LOG),
+        "StandardErrorPath": str(LOG),
+    }))
+    r = subprocess.run(["launchctl", "bootstrap", domain, str(PLIST)], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"launchctl bootstrap failed: {r.stderr.strip()}", file=sys.stderr)
+        return 1
+    print(f"Scheduled every {args.interval}s ({PLIST}); log: {LOG}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="rmnotes", description="Mirror a reMarkable folder to the Mac (read-only).")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init", help="create a config file").set_defaults(func=cmd_init)
+    s = sub.add_parser("sync", help="sync once")
+    s.add_argument("--no-ocr", action="store_true", help="skip handwriting recognition")
+    s.add_argument("--from-dir", help=argparse.SUPPRESS)  # local xochitl copy, for testing
+    s.set_defaults(func=cmd_sync)
+    sub.add_parser("status", help="show last sync status").set_defaults(func=cmd_status)
+    sc = sub.add_parser("schedule", help="install/remove the background job")
+    sc.add_argument("action", choices=["install", "remove"])
+    sc.add_argument("--interval", type=int, default=300, help="seconds between syncs (default 300)")
+    sc.set_defaults(func=cmd_schedule)
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        return args.func(args)
+    except (FileNotFoundError, ValueError) as e:
+        print(e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
