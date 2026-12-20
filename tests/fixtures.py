@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import uuid as uuidlib
 from pathlib import Path
 
@@ -57,6 +58,19 @@ def write_rm(path: Path, typed: str = "", ink: str = "") -> None:
         write_blocks(f, blocks, options={"version": "3.1"})
 
 
+def write_rm_v5(path: Path, ink: str) -> None:
+    """Legacy firmware 2.x page: .lines v5, one layer, native pixel coordinates."""
+    lines = text_strokes(ink)
+    out = bytearray(b"reMarkable .lines file, version=5          ")
+    out += struct.pack("<ii", 1, len(lines))
+    for line in lines:
+        out += struct.pack("<iiifii", 17, 0, 0, 2.0, 0, len(line.points))  # fineliner v2, black
+        for pt in line.points:
+            out += struct.pack("<ffffff", pt.x + 650 + 50, pt.y, 0.0, 0.0, 4.0, 1.0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(out))
+
+
 def write_pdf(path: Path, lines: list[str]) -> None:
     import cairocffi as cairo
 
@@ -87,7 +101,7 @@ class Library:
         return u
 
     def notebook(self, name: str, parent: str, pages: list[dict], key: str | None = None, **extra) -> str:
-        """pages: list of {"typed": str, "ink": str} or {} for a blank page (no .rm file)."""
+        """pages: list of {"typed": str, "ink": str}, {"v5": ink} (legacy format) or {} for a blank page."""
         u = uid(key or f"doc:{parent}:{name}")
         self.meta(u, name, parent, "DocumentType", **extra)
         self._content(u, "notebook", pages)
@@ -106,7 +120,9 @@ class Library:
         for n, page in reversed(list(enumerate(pages))):
             pid = uid(f"page:{u}:{n}")
             cpages.append({"id": pid, "idx": {"timestamp": "1:2", "value": f"b{chr(ord('a') + n)}"}})
-            if page:
+            if page.get("v5"):
+                write_rm_v5(self.root / u / f"{pid}.rm", page["v5"])
+            elif page:
                 write_rm(self.root / u / f"{pid}.rm", page.get("typed", ""), page.get("ink", ""))
         cpages.append({"id": uid(f"deleted:{u}"), "idx": {"value": "ba0"}, "deleted": {"value": 1}})
         (self.root / f"{u}.content").write_text(json.dumps(
@@ -134,4 +150,5 @@ def build(root: Path) -> dict[str, str]:
     ids["Diary"] = lib.notebook("Diary", personal, [{"typed": "personalcanary"}])
     decoy = ids["PersonalWork"] = lib.folder("Work", personal)  # same name, different path
     ids["Decoy"] = lib.notebook("Decoy", decoy, [{"typed": "decoycanary"}])
+    ids["Loose"] = lib.notebook("Loose", "", [{"typed": "rootcanary"}])  # top level of the library
     return ids

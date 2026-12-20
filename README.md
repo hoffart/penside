@@ -1,6 +1,6 @@
 # rmnotes
 
-One-way mirror of **one folder** on a reMarkable 2 into `~/RMNotes/notes/` as Markdown, page PNGs and original PDFs, so local agents can `grep` and read your notes. It syncs over USB or Wi‑Fi every 5 minutes. The tablet is the source of truth: the Mac copy is rebuilt on every sync, and nothing is ever written to the tablet.
+One-way mirror of a reMarkable 2 (the whole library, or selected folders) into `~/RMNotes/notes/` as Markdown, page PNGs and original PDFs, so local agents can `grep` and read your notes. It syncs over USB or Wi‑Fi every 5 minutes. The tablet is the source of truth: the Mac copy is rebuilt on every sync, and nothing is ever written to the tablet.
 
 ## Install
 
@@ -9,7 +9,16 @@ uv tool install /path/to/rm-notes      # installs the `rmnotes` command
 rmnotes init                            # writes ~/.config/rmnotes/config.toml
 ```
 
-Edit `~/.config/rmnotes/config.toml` and set `folder` (e.g. `"Work"` or `"Work/Projects"`).
+Edit `~/.config/rmnotes/config.toml` and choose what to mirror:
+
+```toml
+folders = ["Work", "Personal/Journal"]   # only these folders (and everything below them)
+# folders = []                           # empty or omitted: the whole library, in its tablet folder structure
+```
+
+Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is always at `notes/Personal/Journal/Day 1/`. Changing `folders` never moves a note.
+
+**Upgrading:** the old `folder = "X"` key is gone. Replace it with `folders = ["X"]`. Notes then move from `notes/…` to `notes/X/…`.
 
 ## One-time tablet setup
 
@@ -31,7 +40,7 @@ Edit `~/.config/rmnotes/config.toml` and set `folder` (e.g. `"Work"` or `"Work/P
 
 | Command | What it does |
 | --- | --- |
-| `rmnotes sync [--no-ocr]` | Sync once. Tries USB, then Wi‑Fi. If neither is reachable, it records "offline" and exits 0. |
+| `rmnotes sync [-v] [--no-ocr]` | Sync once. `-v` prints one line per document (new / updated / cached, pages, render errors, OCR status with characters extracted, time). Tries USB, then Wi‑Fi. If neither is reachable, it records "offline" and exits 0. |
 | `rmnotes status` | Shows `~/RMNotes/STATUS.md`. |
 | `rmnotes schedule install/remove` | Installs or removes the launchd job (log: `~/Library/Logs/rmnotes.log`). |
 
@@ -40,12 +49,12 @@ Edit `~/.config/rmnotes/config.toml` and set `folder` (e.g. `"Work"` or `"Work/P
 ```
 ~/RMNotes/STATUS.md                         last successful sync, last attempt and its result
 ~/RMNotes/notes/INDEX.md                    all notebooks with links
-~/RMNotes/notes/<subfolder>/<Title>/note.md typed text + handwriting OCR, per page
-~/RMNotes/notes/<subfolder>/<Title>/pages/0003.png
-~/RMNotes/notes/<subfolder>/<Title>/original.pdf
+~/RMNotes/notes/<tablet path>/<Title>/note.md typed text + handwriting OCR, per page
+~/RMNotes/notes/<tablet path>/<Title>/pages/0003.png
+~/RMNotes/notes/<tablet path>/<Title>/original.pdf
 ```
 
-Duplicate titles get a `--<id8>` suffix. Deleted, trashed, moved-out and renamed notes disappear on the next successful sync. If a sync fails (offline, auth error, folder not found or ambiguous), the previous notes stay untouched and `STATUS.md` says what went wrong.
+Duplicate titles, and documents named like a folder next to them, get a `--<id8>` suffix. Deleted, trashed, moved-out and renamed notes disappear on the next successful sync. If a sync fails (offline, auth error, a selected folder not found or ambiguous), the previous notes stay untouched and `STATUS.md` says what went wrong.
 
 ## Instructions for agents
 
@@ -63,21 +72,21 @@ My reMarkable notes are in ~/RMNotes/notes/ (read-only mirror; start with INDEX.
 
 ## How it works
 
-- Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out which notes belong to your folder; out-of-scope titles are discarded immediately), and `tar` of one document's files, using a regex-validated UUID. Only documents in your folder are ever downloaded.
+- Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of one document's files, using a regex-validated UUID. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is.
 - A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/rmnotes`. Raw tablet files are deleted after rendering.
 - Pages are rendered with [rmc](https://github.com/ricklupton/rmc) and [rmscene](https://github.com/ricklupton/rmscene) to PNG. Typed text is extracted directly. Handwriting is OCR'd locally with Apple Vision (`languages` in the config). Nothing leaves the Mac.
 
 ## Limitations (MVP)
 
 - Built and tested against synthetic files only. The real-device run is still to do; see the checklist below.
-- Supports the v6 `.rm` format (firmware 3.x). Pages that fail to render are listed as "could not render" rather than dropped.
+- Renders v6 `.rm` pages (firmware 3.x) with rmc, and legacy v3/v5 pages (firmware 2.x, not yet edited on 3.x) with a simple built-in renderer: plain strokes, no pen textures. Pages that still fail to render are listed as "could not render" rather than dropped. Pages where the reader skipped data it doesn't understand (newer firmware) get a "Reader warning" in `note.md`; warnings in the log name the notebook and page.
 - PDF/EPUB: the original file is copied, and pages with annotations get an ink-only PNG; ink is not drawn over the PDF page. PDF text is not extracted into `note.md`.
 - No page templates (lines/grids) in the images, and no full-text index (use `rg`).
 - OCR quality on real handwriting is unmeasured.
 
 ## Real-device checklist
 
-1. Set up as above, then `rmnotes sync` over USB. Check that `notes/INDEX.md` lists your folder's notebooks and nothing from other folders.
+1. Set up as above, then `rmnotes sync` over USB. Check that `notes/INDEX.md` lists the notebooks in scope (with `folders` set: nothing from other folders).
 2. Open a few `note.md` files and their page PNGs. Compare them with the tablet, and check that handwriting OCR is roughly right.
 3. On the tablet: edit a page, rename a notebook, move one out of the folder and trash one. Run `rmnotes sync` and check that all four changes show up.
 4. Unplug USB (with Wi‑Fi set up) and run `rmnotes sync`. `STATUS.md` should show your `wifi_host`.

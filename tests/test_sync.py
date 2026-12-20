@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from rmnotes import sync
-from rmnotes.config import Config, parse_folder
+from rmnotes.config import Config, parse_folder, parse_folders
 from rmnotes.convert import page_ids
 from rmnotes.device import DeviceError, LocalSource, Offline, SshSource, doc_command, metadata_command
 from rmnotes.tree import ScopeError, resolve
@@ -22,7 +22,7 @@ MAC = sys.platform == "darwin"
 def env(tmp_path):
     lib = tmp_path / "xochitl"
     ids = fixtures.build(lib)
-    cfg = Config(folder=["Work"], output_dir=tmp_path / "out", cache_dir=tmp_path / "cache")
+    cfg = Config(folders=[["Work"]], output_dir=tmp_path / "out", cache_dir=tmp_path / "cache")
     return cfg, lib, ids
 
 
@@ -47,12 +47,12 @@ def test_scope_only_selected_folder(env):
     text = all_text(notes(cfg))
     for canary in ("alphacanary", "zebracanary", "Drawing review"):
         assert canary in text
-    for canary in ("personalcanary", "decoycanary", "trashedcanary", "deletedcanary"):
+    for canary in ("personalcanary", "decoycanary", "rootcanary", "trashedcanary", "deletedcanary"):
         assert canary not in text
     # Never even fetched out-of-scope bodies.
     assert set(src.fetched) == {ids["Meeting"], ids["Meeting2"], ids["Alpha"], ids["Spec"]}
-    assert (notes(cfg) / "Projects" / "Spec" / "original.pdf").exists()
-    assert "Empty (empty folder)" in (notes(cfg) / "INDEX.md").read_text()
+    assert (notes(cfg) / "Work" / "Projects" / "Spec" / "original.pdf").exists()
+    assert "Work / Empty (empty folder)" in (notes(cfg) / "INDEX.md").read_text()
 
 
 def test_page_order_and_blank(env):
@@ -103,7 +103,7 @@ def test_changes_propagate_and_cache_reused(env):
     assert src.fetched == [ids["Meeting"]]
     text = all_text(notes(cfg))
     assert "Beta plan" in text and "Alpha plan" not in text
-    assert not (notes(cfg) / "Projects" / "Alpha plan").exists()
+    assert not (notes(cfg) / "Work" / "Projects" / "Alpha plan").exists()
     assert "zebracanary" not in text and "Specification" not in text and "Drawing review" not in text
     assert "Revised review" in text
     assert not list(notes(cfg).rglob("original.pdf"))
@@ -141,7 +141,8 @@ def test_empty_folder_publishes_empty_view(env):
         (lib / f"{ids[key]}.metadata").write_text(json.dumps(m))
     state = run(cfg, LocalSource(lib))
     assert state["last_success"]["documents"] == 0
-    assert [p.name for p in notes(cfg).iterdir()] == ["INDEX.md"]
+    assert sorted(p.name for p in notes(cfg).iterdir()) == ["INDEX.md"]
+    assert "Work (empty folder)" in (notes(cfg) / "INDEX.md").read_text()
 
 
 def test_render_failure_still_lists_page(env):
@@ -150,14 +151,14 @@ def test_render_failure_still_lists_page(env):
     (lib / ids["Alpha"] / f"{pages[0]}.rm").write_bytes(b"garbage, not a scene file")
     state = run(cfg, LocalSource(lib))
     assert state["last_attempt"]["result"] == "ok"
-    md = (notes(cfg) / "Projects" / "Alpha plan" / "note.md").read_text()
+    md = (notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md").read_text()
     assert "## Page 1" in md and "could not render" in md
 
 
 def test_local_edits_are_overwritten(env):
     cfg, lib, _ = env
     run(cfg, LocalSource(lib))
-    f = notes(cfg) / "Projects" / "Alpha plan" / "note.md"
+    f = notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md"
     f.write_text("tampered")
     (notes(cfg) / "stray.md").write_text("x")
     run(cfg, LocalSource(lib))
@@ -179,10 +180,70 @@ def test_resolve_cycle_is_excluded():
         "b": {"type": "CollectionType", "visibleName": "B", "parent": "a"},
         "d": {"type": "DocumentType", "visibleName": "D", "parent": "a"},
     }
-    _, docs, _ = resolve(md, ["Work"])
+    docs, _ = resolve(md, [["Work"]])
     assert docs == []
+    assert resolve(md, None)[0] == []
     with pytest.raises(ScopeError):
-        resolve(md, ["Nope"])
+        resolve(md, [["Nope"]])
+
+
+def note_paths(cfg) -> set[str]:
+    return {p.relative_to(notes(cfg)).as_posix() for p in notes(cfg).rglob("note.md")}
+
+
+def test_all_mode_mirrors_whole_library(env):
+    cfg, lib, ids = env
+    cfg.folders = []
+    state = run(cfg, LocalSource(lib))
+    assert state["last_attempt"]["result"] == "ok", state
+    text = all_text(notes(cfg))
+    for canary in ("alphacanary", "personalcanary", "decoycanary", "rootcanary"):
+        assert canary in text
+    for canary in ("trashedcanary", "deletedcanary"):
+        assert canary not in text
+    assert {"Loose/note.md", "Personal/Diary/note.md", "Personal/Work/Decoy/note.md",
+            "Work/Projects/Alpha plan/note.md"} <= note_paths(cfg)
+    assert "entire library" in (notes(cfg) / "INDEX.md").read_text()
+
+
+def test_same_paths_in_both_modes(env, tmp_path):
+    cfg, lib, ids = env
+    cfg.folders = []
+    run(cfg, LocalSource(lib))
+    everything = note_paths(cfg)
+
+    sel = Config(folders=[["Work", "Projects"], ["Personal"]],
+                 output_dir=tmp_path / "out2", cache_dir=tmp_path / "cache2")
+    src = LocalSource(lib)
+    assert run(sel, src)["last_attempt"]["result"] == "ok"
+    selected = note_paths(sel)
+    assert selected == {p for p in everything if p.startswith(("Work/Projects/", "Personal/"))}
+    assert set(src.fetched) == {ids["Alpha"], ids["Spec"], ids["Diary"], ids["Decoy"]}
+
+
+def test_overlapping_selection_dedupes(env):
+    cfg, lib, ids = env
+    cfg.folders = [["Work"], ["Work", "Projects"]]
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["documents"] == 4
+
+
+def test_doc_named_like_folder_gets_suffix(env):
+    cfg, lib, ids = env
+    cfg.folders = []
+    u = fixtures.Library(lib).notebook("Work", "", [{"typed": "clashcanary"}], key="clash")
+    run(cfg, LocalSource(lib))
+    assert (notes(cfg) / f"Work--{u[:8]}" / "note.md").exists()
+    assert (notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md").exists()
+
+
+def test_config_folders_parsing():
+    assert parse_folders({}) == [] and parse_folders({"folders": []}) == []
+    assert parse_folders({"folders": ["Work/Projects", ["A", "B"]]}) == [["Work", "Projects"], ["A", "B"]]
+    assert parse_folders({"folders": "Work"}) == [["Work"]]
+    for bad in ({"folder": "Work"}, {"mode": "all"}, {"folders": [""]}):
+        with pytest.raises(ValueError):
+            parse_folders(bad)
 
 
 # --- ssh transport, with a fake ssh that serves tar output from the fixture dir ---
@@ -253,3 +314,74 @@ def test_handwriting_ocr_end_to_end(env):
     assert "pages/0002.png" in page2
     # typed text not duplicated as OCR
     assert "Handwriting" not in md.split("## Page 1")[1].split("## Page 2")[0]
+
+
+def test_legacy_v5_page_renders(env):
+    cfg, lib, ids = env
+    u = fixtures.Library(lib).notebook("Legacy", ids["Work"], [{"v5": "Call Lena Monday"}, {"typed": "newer page"}])
+    state = run(cfg, LocalSource(lib), ocr=MAC)
+    assert state["last_attempt"]["result"] == "ok", state
+    md = (notes(cfg) / "Work" / "Legacy" / "note.md").read_text()
+    assert "could not render" not in md and "newer page" in md
+    from PIL import Image
+    img = Image.open(notes(cfg) / "Work" / "Legacy" / "pages" / "0001.png")
+    assert img.size == (1404, 1872) and img.getextrema()[0] < 50  # has dark ink
+    if MAC:
+        assert "Lena" in md.split("## Page 1")[1].split("## Page 2")[0]
+        from rmnotes.convert import Derived
+        status = sync._ocr_status(Derived.load(cfg.cache_dir / "derived" / u / "derived.json"), True)
+        assert status.startswith("OCR ") and "chars on 1/2 pages" in status, status
+
+
+def test_verbose_prints_one_line_per_doc(env, capsys):
+    cfg, lib, _ = env
+    from rmnotes import cli
+    toml = cfg.output_dir.parent / "cfg.toml"
+    toml.write_text(f'folders = ["Work"]\noutput_dir = "{cfg.output_dir}"\ncache_dir = "{cfg.cache_dir}"\n')
+    from rmnotes import config as config_mod
+    old = config_mod.CONFIG_PATH
+    config_mod.CONFIG_PATH = toml
+    try:
+        assert cli.main(["sync", "-v", "--no-ocr", "--from-dir", str(lib)]) == 0
+        first = capsys.readouterr().out.splitlines()
+        assert cli.main(["sync", "-v", "--no-ocr", "--from-dir", str(lib)]) == 0
+        second = capsys.readouterr().out.splitlines()
+    finally:
+        config_mod.CONFIG_PATH = old
+        import logging
+        rm_log = logging.getLogger("rmnotes")
+        rm_log.handlers.clear()
+        rm_log.setLevel(logging.NOTSET)
+    docs = [l for l in first if l.startswith("[")]
+    assert len(docs) == 4 and all(" new " in l for l in docs)
+    assert any("Work / Projects / Alpha plan" in l and "1 page," in l for l in docs)
+    assert all("OCR off" in l for l in docs)
+    assert sum(" cached " in l for l in second) == 4
+
+
+def test_reader_warnings_name_doc_and_mark_page(env, monkeypatch, caplog):
+    cfg, lib, ids = env
+    import logging
+    import rmscene
+    real = rmscene.read_tree
+
+    def noisy(f):
+        logging.getLogger("rmscene.tagged_block_reader").warning("Some data has not been read.")
+        return real(f)
+    monkeypatch.setattr(rmscene, "read_tree", noisy)
+    with caplog.at_level(logging.WARNING):
+        run(cfg, LocalSource(lib))
+    md = (notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md").read_text()
+    assert "Reader warning: Some data has not been read." in md and "alphacanary" in md
+    msgs = [r.getMessage() for r in caplog.records if r.name == "rmnotes.convert"]
+    assert any(m.startswith("Work / Projects / Alpha plan [") and "page 1: Some data" in m for m in msgs)
+    assert not any(r.name.startswith("rmscene") for r in caplog.records)  # no context-free duplicate
+
+
+def test_render_error_says_where(env):
+    cfg, lib, ids = env
+    pages = page_ids(json.loads((lib / f"{ids['Alpha']}.content").read_text()))
+    (lib / ids["Alpha"] / f"{pages[0]}.rm").write_bytes(b"garbage, not a scene file")
+    run(cfg, LocalSource(lib))
+    md = (notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md").read_text()
+    assert "could not render (" in md and ".py:" in md and " in " in md

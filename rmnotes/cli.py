@@ -26,7 +26,7 @@ def cmd_init(args) -> int:
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(config_mod.EXAMPLE)
-    print(f"Wrote {path} — edit 'folder' (and 'wifi_host' if you use Wi-Fi).")
+    print(f"Wrote {path} — edit 'folders' (and 'wifi_host' if you use Wi-Fi).")
     return 0
 
 
@@ -82,11 +82,12 @@ def cmd_schedule(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="rmnotes", description="Mirror a reMarkable folder to the Mac (read-only).")
+    p = argparse.ArgumentParser(prog="rmnotes", description="Mirror reMarkable notes to the Mac (read-only).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init", help="create a config file").set_defaults(func=cmd_init)
     s = sub.add_parser("sync", help="sync once")
     s.add_argument("--no-ocr", action="store_true", help="skip handwriting recognition")
+    s.add_argument("-v", "--verbose", action="store_true", help="print progress, one line per document")
     s.add_argument("--from-dir", help=argparse.SUPPRESS)  # local xochitl copy, for testing
     s.set_defaults(func=cmd_sync)
     sub.add_parser("status", help="show last sync status").set_defaults(func=cmd_status)
@@ -96,6 +97,18 @@ def main(argv: list[str] | None = None) -> int:
     sc.set_defaults(func=cmd_schedule)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    for h in logging.getLogger().handlers:
+        h.setLevel(logging.WARNING)  # progress lines go only to the -v handler below
+    if getattr(args, "verbose", False):
+        logging.raiseExceptions = False  # e.g. `rmnotes sync -v | head` closing the pipe
+        rm_log = logging.getLogger("rmnotes")
+        rm_log.setLevel(logging.INFO)
+        if not any(h.get_name() == "progress" for h in rm_log.handlers):
+            progress = logging.StreamHandler(sys.stdout)
+            progress.set_name("progress")
+            progress.setFormatter(logging.Formatter("%(message)s"))
+            progress.addFilter(lambda r: r.levelno == logging.INFO)
+            rm_log.addHandler(progress)
     try:
         return args.func(args)
     except (FileNotFoundError, ValueError) as e:

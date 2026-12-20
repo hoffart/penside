@@ -6,12 +6,15 @@ import io
 import json
 import logging
 import shutil
+import struct
+import traceback
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-CONVERTER_VERSION = 1  # bump to force re-render of all cached documents
+CONVERTER_VERSION = 3  # bump to force re-render of all cached documents
 RENDER_SCALE = 226 / 72  # rmc emits points; scale back to the tablet's native pixels
 
 
@@ -24,6 +27,7 @@ class Page:
     typed: list[str] = field(default_factory=list)
     ocr: list[str] = field(default_factory=list)
     note: str = ""
+    warnings: list[str] = field(default_factory=list)  # reader/renderer warnings: page may be incomplete
 
 
 @dataclass
@@ -77,14 +81,114 @@ def typed_text(tree) -> list[str]:
     return lines
 
 
+LINES_HEADER = b"reMarkable .lines file, version="
+V5_SIZE = (1404, 1872)        # native page size in pixels; v3/v5 coordinates are in this space
+V5_ERASE_AREA = {8}           # selection-erase rectangles: not ink
+V5_ERASER = {6}               # pixel eraser: painted white, as on the device
+V5_HIGHLIGHTER = {5, 18}
+
+
+def read_lines_v5(data: bytes) -> list[tuple[int, int, float, list[tuple[float, float, float]]]]:
+    """Parse a v3/v5 .lines file into (pen, color, width, [(x, y, point_width)]) strokes."""
+    version = int(data[len(LINES_HEADER):43].strip() or b"0")
+    if version not in (3, 5):
+        raise ValueError(f"unsupported .lines version {version}")
+    pos = 43
+
+    def take(fmt: str):
+        nonlocal pos
+        vals = struct.unpack_from("<" + fmt, data, pos)
+        pos += struct.calcsize("<" + fmt)
+        return vals
+
+    strokes = []
+    (n_layers,) = take("i")
+    for _ in range(n_layers):
+        (n_lines,) = take("i")
+        for _ in range(n_lines):
+            pen, color, _unk, width = take("iiif")
+            if version == 5:
+                take("i")  # unknown extra field added in v5
+            (n_points,) = take("i")
+            pts = [(x, y, w) for x, y, _speed, _dir, w, _pressure in
+                   (take("ffffff") for _ in range(n_points))]
+            strokes.append((pen, color, width, pts))
+    return strokes
+
+
+def render_page_v5(data: bytes, png_path: Path) -> None:
+    from PIL import Image, ImageDraw
+
+    img = Image.new("L", V5_SIZE, 255)
+    draw = ImageDraw.Draw(img)
+    strokes = read_lines_v5(data)
+    # Highlighters first so they never cover ink drawn after them.
+    ordered = [s for s in strokes if s[0] in V5_HIGHLIGHTER] + [s for s in strokes if s[0] not in V5_HIGHLIGHTER]
+    for pen, color, width, pts in ordered:
+        if pen in V5_ERASE_AREA or not pts:
+            continue
+        if pen in V5_ERASER:
+            fill = 255
+        elif pen in V5_HIGHLIGHTER:
+            fill = 215
+        else:
+            fill = {0: 0, 1: 128, 2: 255}.get(color, 0)
+        w = max(2, round(sum(p[2] for p in pts) / len(pts)))
+        xy = [(x, y) for x, y, _ in pts]
+        if len(xy) == 1:
+            x, y = xy[0]
+            draw.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=fill)
+        else:
+            draw.line(xy, fill=fill, width=w, joint="curve")
+    img.save(png_path)
+
+
+class _Collect(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        msg = record.getMessage()
+        if msg not in self.messages:
+            self.messages.append(msg)
+
+
+@contextmanager
+def capture_library_warnings():
+    """Collect rmscene/rmc warnings for one page instead of printing them without context."""
+    handler = _Collect()
+    loggers = [logging.getLogger(n) for n in ("rmscene", "rmc")]
+    saved = [lg.propagate for lg in loggers]
+    for lg in loggers:
+        lg.addHandler(handler)
+        lg.propagate = False
+    try:
+        yield handler.messages
+    finally:
+        for lg, prop in zip(loggers, saved):
+            lg.removeHandler(handler)
+            lg.propagate = prop
+
+
+def where(e: BaseException) -> str:
+    """Innermost frame of an exception, e.g. "svg.py:129 in build_anchor_pos"."""
+    tb = traceback.extract_tb(e.__traceback__)
+    return f"{Path(tb[-1].filename).name}:{tb[-1].lineno} in {tb[-1].name}" if tb else "?"
+
+
 def render_page(rm_path: Path, png_path: Path) -> list[str]:
-    """Render a v6 .rm page to PNG; return its typed text lines."""
+    """Render a .rm page (v6, or legacy v3/v5) to PNG; return its typed text lines."""
+    data = rm_path.read_bytes()
+    if data.startswith(LINES_HEADER) and not data[len(LINES_HEADER):43].strip().startswith(b"6"):
+        render_page_v5(data, png_path)  # firmware 2.x pages: ink only, no typed text
+        return []
+
     import cairosvg
     from rmc.exporters.svg import tree_to_svg
     from rmscene import read_tree
 
-    with rm_path.open("rb") as f:
-        tree = read_tree(f)
+    tree = read_tree(io.BytesIO(data))
     svg = io.StringIO()
     tree_to_svg(tree, svg)
     cairosvg.svg2png(bytestring=svg.getvalue().encode(), write_to=str(png_path),
@@ -100,7 +204,8 @@ def ocr(png_path: Path, languages: list[str]) -> list[str]:
     return [text.strip() for text, _conf, _bbox in results if text.strip()]
 
 
-def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool = True) -> Derived:
+def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool = True,
+            title: str = "") -> Derived:
     """raw holds <uuid>.content, <uuid>.pdf, <uuid>/<page>.rm ...; write results into out."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "pages").mkdir(exist_ok=True)
@@ -125,12 +230,18 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
         rm = raw / uuid / f"{pid}.rm"
         if rm.exists():
             img = f"pages/{n:04d}.png"
-            try:
-                page.typed = render_page(rm, out / img)
-                page.image, page.status = img, "rendered"
-            except Exception as e:  # unsupported/older format, renderer bug, ...
-                log.warning("render failed for page %d: %s", n, e)
-                page.status, page.note = "error", f"could not render ({type(e).__name__})"
+            label = f"{title or uuid} [{uuid[:8]}], page {n}"
+            with capture_library_warnings() as warned:
+                try:
+                    page.typed = render_page(rm, out / img)
+                    page.image, page.status = img, "rendered"
+                except Exception as e:  # unsupported/older format, renderer bug, ...
+                    log.warning("%s: render failed: %s: %s (at %s)", label, type(e).__name__, e, where(e))
+                    page.status = "error"
+                    page.note = f"could not render ({type(e).__name__}: {e}, at {where(e)})"
+            page.warnings = warned
+            for w in warned:
+                log.warning("%s: %s", label, w)
             if page.image and do_ocr:
                 try:
                     typed = {t.lstrip("-*[]x ").strip().casefold() for t in page.typed}
@@ -164,7 +275,9 @@ def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, 
         if p.image:
             lines += [f"![Page {p.number}]({p.image})", ""]
         if p.note:
-            lines += [f"_{p.note}_", ""]
+            lines += [f"_{esc(p.note)}_", ""]
+        for w in p.warnings:
+            lines += [f"> ⚠️ Reader warning: {esc(w)} Parts of this page may be missing; check the image.", ""]
         if p.status == "blank":
             lines += ["_(blank page)_", ""]
         if p.typed:

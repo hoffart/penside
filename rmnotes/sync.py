@@ -30,6 +30,12 @@ def safe_name(name: str, limit: int = 100) -> str:
     return (name[:limit].rstrip() or "untitled")
 
 
+def scope_label(cfg: Config) -> str:
+    if not cfg.folders:
+        return "Mirrored: entire library"
+    return "Mirrored folders: " + ", ".join(" / ".join(f) for f in cfg.folders)
+
+
 # --- state / status -------------------------------------------------------
 
 def load_state(cfg: Config) -> dict:
@@ -51,7 +57,7 @@ def write_status_md(cfg: Config, state: dict) -> None:
     a, s = state.get("last_attempt", {}), state.get("last_success", {})
     lines = [
         "# rmnotes sync status", "",
-        f"- Mirrored tablet folder: {' / '.join(cfg.folder)}",
+        f"- {scope_label(cfg)}",
         f"- Last successful sync: {s.get('time', 'never')}"
         + (f" via {s.get('host')} — {s.get('documents')} documents, {s.get('pages')} pages" if s else ""),
         f"- Last attempt: {a.get('time', 'never')} — {a.get('result', '-')}"
@@ -63,6 +69,41 @@ def write_status_md(cfg: Config, state: dict) -> None:
     tmp = cfg.output_dir / ".STATUS.md.tmp"
     tmp.write_text("\n".join(lines) + "\n")
     tmp.replace(cfg.output_dir / "STATUS.md")
+
+
+def _ocr_status(d, do_ocr: bool) -> str:
+    """e.g. "OCR 1,234 chars on 3/4 pages", "OCR off", "OCR no text", "OCR failed on 1 page"."""
+    if not do_ocr:
+        return "OCR off"
+    images = [p for p in d.pages if p.image]
+    if not images:
+        return "OCR n/a (no ink pages)"
+    failed = sum(p.note.startswith("OCR failed") for p in images)
+    with_text = [p for p in images if p.ocr]
+    chars = sum(len(t) for p in with_text for t in p.ocr)
+    out = f"OCR {chars:,} chars on {len(with_text)}/{len(images)} pages" if with_text else "OCR no text"
+    if failed:
+        out += f", failed on {failed} page{'' if failed == 1 else 's'}"
+    return out
+
+
+def _log_doc(i: int, width: int, total: int, status: str, doc, d, seconds: float | None, do_ocr: bool) -> None:
+    """One progress line per document (shown with `rmnotes sync -v`)."""
+    rendered = sum(p.status == "rendered" for p in d.pages)
+    errors = sum(p.status == "error" for p in d.pages)
+    n = len(d.pages)
+    parts = [f"{n} page{'' if n == 1 else 's'}", f"{rendered} rendered"]
+    if errors:
+        parts.append(f"{errors} could not render")
+    warned = sum(bool(p.warnings) for p in d.pages)
+    if warned:
+        parts.append(f"{warned} with reader warnings")
+    parts.append(_ocr_status(d, do_ocr))
+    if d.error:
+        parts.append(f"error: {d.error}")
+    if seconds is not None:
+        parts.append(f"{seconds:.1f}s")
+    log.info("[%*d/%d] %-7s %s — %s", width, i, total, status, " / ".join(doc.folder + [doc.name]), ", ".join(parts))
 
 
 # --- main -----------------------------------------------------------------
@@ -107,29 +148,38 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
         shutil.rmtree(scratch, ignore_errors=True)  # holds out-of-scope titles; don't keep
     if not metadata:
         raise DeviceError("tablet returned no metadata at all; refusing to treat as empty")
-    _root, docs, empty_folders = resolve(metadata, cfg.folder)
+    docs, empty_folders = resolve(metadata, cfg.folders or None)
+
+    log.info("connected via %s; %d documents in scope (%s)", source.host, len(docs), scope_label(cfg))
 
     derived_root = cfg.cache_dir / "derived"
     raw_root = cfg.cache_dir / "raw"
     changed = 0
-    for doc in docs:
+    width = len(str(len(docs)))
+    for i, doc in enumerate(docs, start=1):
+        started = time.monotonic()
         dest = derived_root / doc.uuid
         stamp = {"last_modified": doc.last_modified, "converter": convert.CONVERTER_VERSION, "ocr": do_ocr,
                  "languages": cfg.languages}
         stamp_file = dest / "stamp.json"
         if stamp_file.exists() and json.loads(stamp_file.read_text()) == stamp and (dest / "derived.json").exists():
+            if log.isEnabledFor(logging.INFO):
+                _log_doc(i, width, len(docs), "cached", doc, convert.Derived.load(dest / "derived.json"), None, do_ocr)
             continue
+        status = "updated" if dest.exists() else "new"
         changed += 1
         raw = raw_root / doc.uuid
         shutil.rmtree(raw, ignore_errors=True)
         source.fetch_doc(doc.uuid, raw)
         tmp = derived_root / f".{doc.uuid}.tmp"
         shutil.rmtree(tmp, ignore_errors=True)
-        convert.convert(raw, doc.uuid, tmp, cfg.languages, do_ocr=do_ocr)
+        d = convert.convert(raw, doc.uuid, tmp, cfg.languages, do_ocr=do_ocr,
+                            title=" / ".join(doc.folder + [doc.name]))
         (tmp / "stamp.json").write_text(json.dumps(stamp))
         shutil.rmtree(dest, ignore_errors=True)
         tmp.rename(dest)
         shutil.rmtree(raw, ignore_errors=True)  # no native copies kept
+        _log_doc(i, width, len(docs), status, doc, d, time.monotonic() - started, do_ocr)
 
     # Build a fresh notes tree.
     out = cfg.output_dir
@@ -137,8 +187,12 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
     build = out / ".notes.building"
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir()
+    # Reserve folder paths so a document named like a sibling folder can't merge into it.
     used: set[str] = set()
-    index = ["# Notes index", "", f"Mirrored from tablet folder: {' / '.join(cfg.folder)}", ""]
+    for parts in [d.folder for d in docs] + empty_folders:
+        for i in range(1, len(parts) + 1):
+            used.add(str(Path(*[safe_name(p) for p in parts[:i]])).casefold())
+    index = ["# Notes index", "", scope_label(cfg), ""]
     pages_total = 0
     for doc in docs:
         d = convert.Derived.load(derived_root / doc.uuid / "derived.json")
