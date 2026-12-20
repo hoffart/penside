@@ -10,7 +10,7 @@ One-way mirror of a reMarkable 2 (the whole library, or selected folders) into `
 
 ```sh
 uv tool install /path/to/remarkdown      # installs the `remarkdown` command
-remarkdown init                            # writes ~/.config/remarkdown/config.toml
+remarkdown init                          # writes ~/.config/remarkdown/config.toml
 ```
 
 Edit `~/.config/remarkdown/config.toml` and choose what to mirror:
@@ -84,7 +84,6 @@ My reMarkable notes are in ~/Remarkdown/notes/ (read-only mirror; start with IND
 
 ## Limitations (MVP)
 
-- Built and tested against synthetic files only. The real-device run is still to do; see the checklist below.
 - Renders v6 `.rm` pages (firmware 3.x) with rmc, and legacy v3/v5 pages (firmware 2.x, not yet edited on 3.x) with a simple built-in renderer: plain strokes, no pen textures. Pages that still fail to render are listed as "could not render" rather than dropped. Pages where the reader skipped data it doesn't understand (newer firmware) get a "Reader warning" in `note.md`; warnings in the log name the notebook and page.
 - PDF/EPUB: the original file is copied, and pages with annotations get an ink-only PNG; ink is not drawn over the PDF page. PDF text is not extracted into `note.md`.
 - No page templates (lines/grids) in the images, and no full-text index (use `rg`).
