@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 CONFIG_PATH = Path(os.environ.get("PENSIDE_CONFIG", "~/.config/penside/config.toml")).expanduser()
-LEGACY_CONFIG_PATH = Path("~/.config/remarkdown/config.toml").expanduser()  # before the rename to penside
 
 EXAMPLE = """\
 # penside configuration
@@ -48,10 +47,6 @@ def parse_folder(value) -> list[str]:
 
 def parse_folders(data: dict) -> list[list[str]]:
     """Tablet folders to mirror; [] means the whole library."""
-    if "folder" in data:
-        raise ValueError("config: 'folder' was replaced by folders = [\"X\"] (empty list or omitted = whole library)")
-    if "mode" in data:
-        raise ValueError("config: 'mode' is gone; list folders in 'folders', or leave it empty/omit it for the whole library")
     raw = data.get("folders", [])
     if isinstance(raw, str):
         raw = [raw]
@@ -61,9 +56,6 @@ def parse_folders(data: dict) -> list[list[str]]:
 def load(path: Path | None = None) -> Config:
     path = path or CONFIG_PATH
     if not path.exists():
-        if path == CONFIG_PATH and LEGACY_CONFIG_PATH.exists():
-            raise FileNotFoundError(f"No config at {path}, but found {LEGACY_CONFIG_PATH} from before remarkdown "
-                                    f"was renamed to penside. Move it to {path}.")
         raise FileNotFoundError(f"No config at {path}. Run `penside init` to create one.")
     data = tomllib.loads(path.read_text())
     cfg = Config(folders=parse_folders(data))

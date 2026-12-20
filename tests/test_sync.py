@@ -284,7 +284,7 @@ def test_config_folders_parsing():
     assert parse_folders({}) == [] and parse_folders({"folders": []}) == []
     assert parse_folders({"folders": ["Work/Projects", ["A", "B"]]}) == [["Work", "Projects"], ["A", "B"]]
     assert parse_folders({"folders": "Work"}) == [["Work"]]
-    for bad in ({"folder": "Work"}, {"mode": "all"}, {"folders": [""]}):
+    for bad in ({"folders": [""]}, {"folders": [" / "]}):
         with pytest.raises(ValueError):
             parse_folders(bad)
 
@@ -452,38 +452,6 @@ def test_unmarked_cache_is_preserved(env):
     assert run(cfg, LocalSource(lib))["last_attempt"]["result"] == "error"
     assert (scratch / "keep").read_text() == "private"
     assert list(cfg.cache_dir.iterdir()) == [scratch]
-
-
-def test_upgrade_from_remarkdown_mirror_and_cache(env):
-    """A mirror, status file and cache written before the rename to penside are taken over."""
-    cfg, lib, _ = env
-    src = LocalSource(lib)
-    assert run(cfg, src)["last_attempt"]["result"] == "ok"
-    for d in (notes(cfg), *cfg.output_dir.glob(".notes*")):
-        if (d / sync.MARKER).exists():
-            (d / sync.MARKER).rename(d / sync.LEGACY_MARKER)
-            (d / sync.LEGACY_MARKER).write_bytes(sync.LEGACY_MARKER_CONTENT)
-    status = cfg.output_dir / "STATUS.md"
-    status.write_text(status.read_text().replace("# penside sync status", "# remarkdown sync status"))
-    (cfg.cache_dir / sync.CACHE_MARKER).rename(cfg.cache_dir / sync.LEGACY_CACHE_MARKER)
-    (cfg.cache_dir / sync.LEGACY_CACHE_MARKER).write_bytes(sync.LEGACY_CACHE_MARKER_CONTENT)
-    assert run(cfg, src)["last_attempt"]["result"] == "ok"
-    assert (notes(cfg) / sync.MARKER).read_bytes() == sync.MARKER_CONTENT
-    assert status.read_text().startswith("# penside sync status\n")
-    assert (cfg.cache_dir / sync.CACHE_MARKER).read_bytes() == sync.CACHE_MARKER_CONTENT
-    assert not (cfg.cache_dir / sync.LEGACY_CACHE_MARKER).exists()
-
-
-def test_missing_config_points_to_remarkdown_config(tmp_path, monkeypatch):
-    from penside import config as config_mod
-
-    legacy = tmp_path / "remarkdown" / "config.toml"
-    legacy.parent.mkdir()
-    legacy.write_text("folders = []\n")
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", tmp_path / "penside" / "config.toml")
-    monkeypatch.setattr(config_mod, "LEGACY_CONFIG_PATH", legacy)
-    with pytest.raises(FileNotFoundError, match="renamed to penside"):
-        config_mod.load()
 
 
 def test_config_ocr_engine(tmp_path):

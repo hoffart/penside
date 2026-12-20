@@ -33,21 +33,6 @@ Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is alw
 
 **Existing files:** Sync only replaces directories it created, which it marks with `.penside-mirror`. If `output_dir` already contains a `notes/` folder or a `STATUS.md` that penside didn't create, sync stops with an error instead of touching them. Move them aside or choose another `output_dir`. Everything inside a marked mirror is replaced on each successful sync, so don't keep your own files there.
 
-## Upgrading from remarkdown
-
-penside was called remarkdown up to 0.2.1. Every name changed with it: the command, the config directory, the default output, cache and log locations, the SSH key path in the example config, the launchd job and the MCP server. To move an existing setup:
-
-```sh
-remarkdown schedule remove   # stop the old background job
-uv tool uninstall remarkdown
-uv tool install git+https://github.com/hoffart/penside
-mkdir -p ~/.config/penside
-mv ~/.config/remarkdown/config.toml ~/.config/penside/
-penside sync && penside schedule install
-```
-
-Your config still names your old SSH key and output directory, so nothing else has to move: penside recognises a mirror and cache made by remarkdown. To use the new default locations, remove `identity_file` and `output_dir` from the config and rename `~/.ssh/remarkdown` (and `.pub`) to `~/.ssh/penside`. The next sync then writes a fresh mirror to `~/Penside`, and you can delete `~/Remarkdown` and `~/Library/Caches/remarkdown`. Re-register the MCP server under its new name (see below), and point `REMARKDOWN_CONFIG`, if you set it, to `PENSIDE_CONFIG`.
-
 ## One-time tablet setup
 
 1. Connect the tablet by USB and unlock it. The SSH password is shown on the tablet under **Settings → Help → Copyrights and licenses**.
@@ -135,7 +120,7 @@ claude mcp add --scope user penside -- penside mcp
 ## How it works
 
 - Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of one document's files, using a regex-validated UUID. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is.
-- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering. If `cache_dir` points to a cache made by remarkdown 0.2.0 or earlier, move it aside or set `cache_dir` to an empty directory. Sync rebuilds the cache from the tablet.
+- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering.
 - Pages are rendered with [rmc](https://github.com/ricklupton/rmc) and [rmscene](https://github.com/ricklupton/rmscene) to PNG. Typed text is extracted directly. Handwriting is OCR'd locally with Apple's Live Text engine, or Apple Vision if Live Text is unavailable or `ocr_engine = "vision"` is set (`languages` in the config). Before OCR, strokes are thickened and the page is cropped to the ink; the saved PNG is not changed. Changing `ocr_engine` or `languages` re-OCRs every page on the next sync. Nothing leaves the Mac.
 
 ## Limitations
