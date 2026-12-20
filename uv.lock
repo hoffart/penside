@@ -449,6 +449,37 @@ wheels = [
 ]
 
 [[package]]
+name = "penside"
+version = "0.3.0"
+source = { editable = "." }
+dependencies = [
+    { name = "cairosvg" },
+    { name = "mcp" },
+    { name = "ocrmac" },
+    { name = "pillow" },
+    { name = "rmc" },
+    { name = "rmscene" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cairosvg", specifier = ">=2.7" },
+    { name = "mcp", specifier = ">=2.4" },
+    { name = "ocrmac", specifier = ">=1.0" },
+    { name = "pillow", specifier = ">=10" },
+    { name = "rmc", git = "https://github.com/ricklupton/rmc.git?rev=d140843eca0eed59a1211b26560a01cd530bcd65" },
+    { name = "rmscene", specifier = ">=0.6" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=8" }]
+
+[[package]]
 name = "pillow"
 version = "13.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -887,37 +918,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/22/f5/df4e9027acead3ecc
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2c/58/ca301544e1fa93ed4f80d724bf5b194f6e4b945841c5bfd555878eea9fcb/referencing-0.37.0-py3-none-any.whl", hash = "sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231", size = 26766, upload-time = "2025-10-13T15:30:47.625Z" },
 ]
-
-[[package]]
-name = "remarkdown"
-version = "0.2.1"
-source = { editable = "." }
-dependencies = [
-    { name = "cairosvg" },
-    { name = "mcp" },
-    { name = "ocrmac" },
-    { name = "pillow" },
-    { name = "rmc" },
-    { name = "rmscene" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cairosvg", specifier = ">=2.7" },
-    { name = "mcp", specifier = ">=2.4" },
-    { name = "ocrmac", specifier = ">=1.0" },
-    { name = "pillow", specifier = ">=10" },
-    { name = "rmc", git = "https://github.com/ricklupton/rmc.git?rev=d140843eca0eed59a1211b26560a01cd530bcd65" },
-    { name = "rmscene", specifier = ">=0.6" },
-]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
 
 [[package]]
 name = "rmc"

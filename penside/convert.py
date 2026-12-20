@@ -186,7 +186,7 @@ def _patch_rmc_eraser() -> None:
     from rmc.exporters.writing_tools import Pen
 
     create = Pen.__dict__["create"].__func__
-    if getattr(create, "_remarkdown_eraser_fix", False):
+    if getattr(create, "_penside_eraser_fix", False):
         return
 
     def fixed_create(cls, pen_nr, color_id, width):
@@ -195,7 +195,7 @@ def _patch_rmc_eraser() -> None:
             pen.base_color = ERASER_RGBA
         return pen
 
-    fixed_create._remarkdown_eraser_fix = True
+    fixed_create._penside_eraser_fix = True
     Pen.create = classmethod(fixed_create)
 
 

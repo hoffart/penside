@@ -1,4 +1,4 @@
-"""remarkdown command line."""
+"""penside command line."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from . import config as config_mod
 from . import sync
 from .device import LocalSource, SshSource
 
-LABEL = "org.remarkdown.sync"
+LABEL = "org.penside.sync"
 PLIST = Path(f"~/Library/LaunchAgents/{LABEL}.plist").expanduser()
-LOG = Path("~/Library/Logs/remarkdown.log").expanduser()
+LOG = Path("~/Library/Logs/penside.log").expanduser()
 
 
 def cmd_init(args) -> int:
@@ -61,11 +61,11 @@ def cmd_schedule(args) -> int:
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
-    if "REMARKDOWN_CONFIG" in os.environ:
-        env["REMARKDOWN_CONFIG"] = os.environ["REMARKDOWN_CONFIG"]
+    if "PENSIDE_CONFIG" in os.environ:
+        env["PENSIDE_CONFIG"] = os.environ["PENSIDE_CONFIG"]
     PLIST.write_bytes(plistlib.dumps({
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, "-m", "remarkdown", "sync"],
+        "ProgramArguments": [sys.executable, "-m", "penside", "sync"],
         "StartInterval": args.interval,
         "RunAtLoad": True,
         "ProcessType": "Background",
@@ -89,7 +89,7 @@ def cmd_mcp(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="remarkdown", description="Mirror reMarkable notes to the Mac (read-only).")
+    p = argparse.ArgumentParser(prog="penside", description="Mirror reMarkable notes to the Mac (read-only).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init", help="create a config file").set_defaults(func=cmd_init)
     s = sub.add_parser("sync", help="sync once")
@@ -108,8 +108,8 @@ def main(argv: list[str] | None = None) -> int:
     for h in logging.getLogger().handlers:
         h.setLevel(logging.WARNING)  # progress lines go only to the -v handler below
     if getattr(args, "verbose", False):
-        logging.raiseExceptions = False  # e.g. `remarkdown sync -v | head` closing the pipe
-        rm_log = logging.getLogger("remarkdown")
+        logging.raiseExceptions = False  # e.g. `penside sync -v | head` closing the pipe
+        rm_log = logging.getLogger("penside")
         rm_log.setLevel(logging.INFO)
         if not any(h.get_name() == "progress" for h in rm_log.handlers):
             progress = logging.StreamHandler(sys.stdout)

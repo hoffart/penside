@@ -1,4 +1,4 @@
-"""Read-only MCP server over the notes mirror (`remarkdown mcp`, stdio).
+"""Read-only MCP server over the notes mirror (`penside mcp`, stdio).
 
 Only reads files under <output_dir>/notes and <output_dir>/STATUS.md. Never syncs, never contacts the tablet.
 """
@@ -19,7 +19,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 INSTRUCTIONS = """\
-Read-only access to the user's reMarkable notes, mirrored to this Mac by remarkdown.
+Read-only access to the user's reMarkable notes, mirrored to this Mac by penside.
 1. Call sync_status first. If the last successful sync is old or failed, tell the user the notes may be stale.
 2. Handwriting text comes from OCR and may be wrong. Before relying on names, dates, numbers, checkboxes or
    diagrams, look at the page with get_page_image. Pages with no recognized text can still contain ink:
@@ -35,7 +35,7 @@ MAX_RESULTS = 100
 
 def _version() -> str:
     try:
-        return version("remarkdown")
+        return version("penside")
     except PackageNotFoundError:
         return ""
 
@@ -68,11 +68,11 @@ class Notes:
                 with os.fdopen(fd, "rb", closefd=False) as file:
                     return file.read()
         except OSError as exc:
-            raise ToolError("Mirror file unavailable. Run `remarkdown sync` and retry.") from exc
+            raise ToolError("Mirror file unavailable. Run `penside sync` and retry.") from exc
 
     def _require_root(self) -> Path:
         if self.root.is_symlink() or not (self.root / "INDEX.md").is_file():
-            raise ToolError(f"No notes at {self.root} yet. Run `remarkdown sync` first.")
+            raise ToolError(f"No notes at {self.root} yet. Run `penside sync` first.")
         return self.root
 
     def notebook_dir(self, notebook: str) -> Path:
@@ -127,7 +127,7 @@ def _summary(notes: Notes, path: Path) -> dict[str, Any]:
 
 def build_server(output_dir: Path) -> MCPServer:
     notes = Notes(output_dir)
-    server = MCPServer("remarkdown", instructions=INSTRUCTIONS, version=_version(), log_level="WARNING")
+    server = MCPServer("penside", instructions=INSTRUCTIONS, version=_version(), log_level="WARNING")
 
     @server.tool(annotations=READ_ONLY)
     def sync_status() -> str:
@@ -135,7 +135,7 @@ def build_server(output_dir: Path) -> MCPServer:
         Check this first: if the last successful sync is old, the notes may be out of date."""
         status = output_dir / "STATUS.md"
         if not status.is_file():
-            raise ToolError("No sync has run yet. Run `remarkdown sync` first.")
+            raise ToolError("No sync has run yet. Run `penside sync` first.")
         return notes.read_file(notes.output_dir / "STATUS.md").decode()
 
     @server.tool(annotations=READ_ONLY)

@@ -21,8 +21,15 @@ from .tree import ScopeError, resolve
 
 log = logging.getLogger(__name__)
 
-MARKER = ".remarkdown-mirror"
-MARKER_CONTENT = b"remarkdown notes v1\n"
+MARKER = ".penside-mirror"
+MARKER_CONTENT = b"penside notes v1\n"
+LEGACY_MARKER = ".remarkdown-mirror"  # written before the rename to penside
+LEGACY_MARKER_CONTENT = b"remarkdown notes v1\n"
+STATUS_HEADERS = (b"# penside sync status\n", b"# remarkdown sync status\n")
+CACHE_MARKER = ".penside-cache"
+CACHE_MARKER_CONTENT = b"penside cache v1\n"
+LEGACY_CACHE_MARKER = ".remarkdown-cache"
+LEGACY_CACHE_MARKER_CONTENT = b"remarkdown cache v1\n"
 
 
 class UnsafeOutput(Exception):
@@ -33,9 +40,10 @@ def _check_mirror(path: Path) -> None:
     if not path.is_symlink():
         if not path.exists():
             return
-        marker = path / MARKER
-        if path.is_dir() and not marker.is_symlink() and marker.is_file() and marker.read_bytes() == MARKER_CONTENT:
-            return
+        for name, content in ((MARKER, MARKER_CONTENT), (LEGACY_MARKER, LEGACY_MARKER_CONTENT)):
+            marker = path / name
+            if path.is_dir() and not marker.is_symlink() and marker.is_file() and marker.read_bytes() == content:
+                return
     raise UnsafeOutput(f"Refusing to replace unverified mirror {path}. Move it aside or choose a new output_dir.")
 
 
@@ -45,7 +53,7 @@ def _check_status(path: Path) -> None:
             return
         if path.is_file():
             with path.open("rb") as status:
-                if status.readline(100) == b"# remarkdown sync status\n":
+                if status.readline(100) in STATUS_HEADERS:
                     return
     raise UnsafeOutput(f"Refusing to overwrite {path}. Move it aside or choose a new output_dir.")
 
@@ -87,7 +95,7 @@ def save_state(cfg: Config, state: dict, *, write_status: bool = True) -> None:
 def write_status_md(cfg: Config, state: dict) -> None:
     a, s = state.get("last_attempt", {}), state.get("last_success", {})
     lines = [
-        "# remarkdown sync status", "",
+        "# penside sync status", "",
         f"- {scope_label(cfg)}",
         f"- Last successful sync: {s.get('time', 'never')}"
         + (f" via {s.get('host')} — {s.get('documents')} documents, {s.get('pages')} pages" if s else ""),
@@ -121,7 +129,7 @@ def _ocr_status(d, do_ocr: bool) -> str:
 
 
 def _log_doc(i: int, width: int, total: int, status: str, doc, d, seconds: float | None, do_ocr: bool) -> None:
-    """One progress line per document (shown with `remarkdown sync -v`)."""
+    """One progress line per document (shown with `penside sync -v`)."""
     rendered = sum(p.status == "rendered" for p in d.pages)
     errors = sum(p.status == "error" for p in d.pages)
     n = len(d.pages)
@@ -155,11 +163,16 @@ def run(cfg: Config, source, do_ocr: bool = True) -> dict:
         except BlockingIOError:
             log.info("another sync is running; skipping")
             return load_state(cfg)
-        marker = cache / ".remarkdown-cache"
+        marker = cache / CACHE_MARKER
+        legacy = cache / LEGACY_CACHE_MARKER
         if not any(cache.iterdir()):
             with marker.open("xb") as file:
-                file.write(b"remarkdown cache v1\n")
-        if (marker.is_symlink() or not marker.is_file() or marker.read_bytes() != b"remarkdown cache v1\n"
+                file.write(CACHE_MARKER_CONTENT)
+        elif (not marker.exists() and not marker.is_symlink() and not legacy.is_symlink() and legacy.is_file()
+                and legacy.read_bytes() == LEGACY_CACHE_MARKER_CONTENT):
+            legacy.rename(marker)
+            marker.write_bytes(CACHE_MARKER_CONTENT)
+        if (marker.is_symlink() or not marker.is_file() or marker.read_bytes() != CACHE_MARKER_CONTENT
                 or any(p.is_symlink() for p in cache.iterdir())):
             return {"last_attempt": {"time": _now(), "result": "error", "message": unsafe}}
         return _run_locked(cfg, source, do_ocr)

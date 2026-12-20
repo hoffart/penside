@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
-from remarkdown import sync
-from remarkdown.config import Config
-from remarkdown.device import LocalSource
-from remarkdown.mcp_server import build_server
+from penside import sync
+from penside.config import Config
+from penside.device import LocalSource
+from penside.mcp_server import build_server
 
 sys.path.insert(0, str(Path(__file__).parent))
 import fixtures  # noqa: E402
@@ -52,7 +52,7 @@ def test_tools_are_read_only(synced):
 
 def test_status_list_search_read_image(synced):
     server, meeting = build_server(synced.output_dir), synced.meeting
-    assert "# remarkdown sync status" in text(call(server, "sync_status"))
+    assert "# penside sync status" in text(call(server, "sync_status"))
 
     books = {b["notebook"]: b for b in data(call(server, "list_notebooks"))["notebooks"]}
     assert books["Work/Projects/Alpha plan"]["title"] == "Alpha plan"
@@ -92,15 +92,15 @@ def test_before_first_sync(tmp_path):
     server = build_server(tmp_path / "out")
     for tool, args in [("sync_status", {}), ("list_notebooks", {}), ("read_notebook", {"notebook": "x"})]:
         result = call(server, tool, **args)
-        assert result.is_error and "remarkdown sync" in text(result)
+        assert result.is_error and "penside sync" in text(result)
 
 
 def test_cli_serves_over_stdio(synced, tmp_path):
-    """`remarkdown mcp` as Claude Code would start it: a subprocess speaking MCP on stdin/stdout."""
+    """`penside mcp` as Claude Code would start it: a subprocess speaking MCP on stdin/stdout."""
     config = tmp_path / "config.toml"
     config.write_text(f'output_dir = "{synced.output_dir}"\n')
-    params = StdioServerParameters(command=sys.executable, args=["-m", "remarkdown", "mcp"],
-                                   env={"REMARKDOWN_CONFIG": str(config)})
+    params = StdioServerParameters(command=sys.executable, args=["-m", "penside", "mcp"],
+                                   env={"PENSIDE_CONFIG": str(config)})
     result = call(params, "search_notes", query="zebracanary")
     assert data(result)["results"] == [
         {"notebook": "Work/Meeting", "page": 1, "matches": ["second meeting zebracanary"]}]

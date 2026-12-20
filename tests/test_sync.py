@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from remarkdown import sync
-from remarkdown.config import Config, parse_folder, parse_folders
-from remarkdown.convert import page_ids
-from remarkdown.device import DeviceError, LocalSource, Offline, SshSource, doc_command, metadata_command
-from remarkdown.tree import ScopeError, resolve
+from penside import sync
+from penside.config import Config, parse_folder, parse_folders
+from penside.convert import page_ids
+from penside.device import DeviceError, LocalSource, Offline, SshSource, doc_command, metadata_command
+from penside.tree import ScopeError, resolve
 
 sys.path.insert(0, str(Path(__file__).parent))
 import fixtures  # noqa: E402
@@ -371,13 +371,13 @@ def test_legacy_v5_page_renders(env):
     assert img.size == (1404, 1872) and img.getextrema()[0] < 50  # has dark ink
     if MAC:
         assert "Lena" in md.split("## Page 1")[1].split("## Page 2")[0]
-        from remarkdown.convert import Derived
+        from penside.convert import Derived
         status = sync._ocr_status(Derived.load(cfg.cache_dir / "derived" / u / "derived.json"), True)
         assert status.startswith("OCR ") and "chars on 1/2 pages" in status, status
 
 
 def test_pixel_eraser_page_renders(env):
-    """rmc crashes on pixel-eraser strokes ("'int' object is not iterable"); remarkdown works around it."""
+    """rmc crashes on pixel-eraser strokes ("'int' object is not iterable"); penside works around it."""
     cfg, lib, ids = env
     fixtures.Library(lib).notebook("Erased", ids["Work"], [{"ink": "Ask Nina Friday", "eraser": True}, {"eraser": True}])
     state = run(cfg, LocalSource(lib))
@@ -392,10 +392,10 @@ def test_pixel_eraser_page_renders(env):
 
 def test_verbose_prints_one_line_per_doc(env, capsys):
     cfg, lib, _ = env
-    from remarkdown import cli
+    from penside import cli
     toml = cfg.output_dir.parent / "cfg.toml"
     toml.write_text(f'folders = ["Work"]\noutput_dir = "{cfg.output_dir}"\ncache_dir = "{cfg.cache_dir}"\n')
-    from remarkdown import config as config_mod
+    from penside import config as config_mod
     old = config_mod.CONFIG_PATH
     config_mod.CONFIG_PATH = toml
     try:
@@ -406,7 +406,7 @@ def test_verbose_prints_one_line_per_doc(env, capsys):
     finally:
         config_mod.CONFIG_PATH = old
         import logging
-        rm_log = logging.getLogger("remarkdown")
+        rm_log = logging.getLogger("penside")
         rm_log.handlers.clear()
         rm_log.setLevel(logging.NOTSET)
     docs = [l for l in first if l.startswith("[")]
@@ -430,7 +430,7 @@ def test_reader_warnings_name_doc_and_mark_page(env, monkeypatch, caplog):
         run(cfg, LocalSource(lib))
     md = (notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md").read_text()
     assert "Reader warning: Some data has not been read." in md and "alphacanary" in md
-    msgs = [r.getMessage() for r in caplog.records if r.name == "remarkdown.convert"]
+    msgs = [r.getMessage() for r in caplog.records if r.name == "penside.convert"]
     assert any(m.startswith("Work / Projects / Alpha plan [") and "page 1: Some data" in m for m in msgs)
     assert not any(r.name.startswith("rmscene") for r in caplog.records)  # no context-free duplicate
 
@@ -452,3 +452,35 @@ def test_unmarked_cache_is_preserved(env):
     assert run(cfg, LocalSource(lib))["last_attempt"]["result"] == "error"
     assert (scratch / "keep").read_text() == "private"
     assert list(cfg.cache_dir.iterdir()) == [scratch]
+
+
+def test_upgrade_from_remarkdown_mirror_and_cache(env):
+    """A mirror, status file and cache written before the rename to penside are taken over."""
+    cfg, lib, _ = env
+    src = LocalSource(lib)
+    assert run(cfg, src)["last_attempt"]["result"] == "ok"
+    for d in (notes(cfg), *cfg.output_dir.glob(".notes*")):
+        if (d / sync.MARKER).exists():
+            (d / sync.MARKER).rename(d / sync.LEGACY_MARKER)
+            (d / sync.LEGACY_MARKER).write_bytes(sync.LEGACY_MARKER_CONTENT)
+    status = cfg.output_dir / "STATUS.md"
+    status.write_text(status.read_text().replace("# penside sync status", "# remarkdown sync status"))
+    (cfg.cache_dir / sync.CACHE_MARKER).rename(cfg.cache_dir / sync.LEGACY_CACHE_MARKER)
+    (cfg.cache_dir / sync.LEGACY_CACHE_MARKER).write_bytes(sync.LEGACY_CACHE_MARKER_CONTENT)
+    assert run(cfg, src)["last_attempt"]["result"] == "ok"
+    assert (notes(cfg) / sync.MARKER).read_bytes() == sync.MARKER_CONTENT
+    assert status.read_text().startswith("# penside sync status\n")
+    assert (cfg.cache_dir / sync.CACHE_MARKER).read_bytes() == sync.CACHE_MARKER_CONTENT
+    assert not (cfg.cache_dir / sync.LEGACY_CACHE_MARKER).exists()
+
+
+def test_missing_config_points_to_remarkdown_config(tmp_path, monkeypatch):
+    from penside import config as config_mod
+
+    legacy = tmp_path / "remarkdown" / "config.toml"
+    legacy.parent.mkdir()
+    legacy.write_text("folders = []\n")
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", tmp_path / "penside" / "config.toml")
+    monkeypatch.setattr(config_mod, "LEGACY_CONFIG_PATH", legacy)
+    with pytest.raises(FileNotFoundError, match="renamed to penside"):
+        config_mod.load()
