@@ -4,13 +4,26 @@ version = "0.1.0"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 description = "One-way reMarkable 2 folder mirror for local agents"
-requires-python = ">=3.11"
+readme = "README.md"
+requires-python = ">=3.11.4"  # tarfile extraction filters
+keywords = ["remarkable", "markdown", "ocr", "notes", "agents"]
+classifiers = [
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Environment :: Console",
+  "Topic :: Utilities",
+]
 dependencies = [
   "rmscene>=0.6",
   "rmc @ git+https://github.com/ricklupton/rmc.git@d140843eca0eed59a1211b26560a01cd530bcd65",
   "cairosvg>=2.7",
   "ocrmac>=1.0",
+  "pillow>=10",
 ]
+
+[project.urls]
+Repository = "https://github.com/hoffart/remarkdown"
+Issues = "https://github.com/hoffart/remarkdown/issues"
 
 [project.scripts]
 remarkdown = "remarkdown.cli:main"

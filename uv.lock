@@ -1,6 +1,6 @@
 version = 1
 revision = 3
-requires-python = ">=3.11"
+requires-python = ">=3.11.4"
 
 [[package]]
 name = "cairocffi"
@@ -437,6 +437,7 @@ source = { editable = "." }
 dependencies = [
     { name = "cairosvg" },
     { name = "ocrmac" },
+    { name = "pillow" },
     { name = "rmc" },
     { name = "rmscene" },
 ]
@@ -450,6 +451,7 @@ dev = [
 requires-dist = [
     { name = "cairosvg", specifier = ">=2.7" },
     { name = "ocrmac", specifier = ">=1.0" },
+    { name = "pillow", specifier = ">=10" },
     { name = "rmc", git = "https://github.com/ricklupton/rmc.git?rev=d140843eca0eed59a1211b26560a01cd530bcd65" },
     { name = "rmscene", specifier = ">=0.6" },
 ]

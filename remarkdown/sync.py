@@ -248,7 +248,8 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
                         ignore=shutil.ignore_patterns("stamp.json", "derived.json"))
         (target / "note.md").write_text(convert.note_markdown(doc.name, doc.folder, doc.uuid, doc.last_modified, d))
         pages_total += len(d.pages)
-        index.append(f"- [{' / '.join(doc.folder + [doc.name])}]({rel.as_posix()}/note.md) — {len(d.pages)} page(s)")
+        link = f"{rel.as_posix()}/note.md".replace("<", "%3C").replace(">", "%3E")
+        index.append(f"- [{' / '.join(doc.folder + [doc.name])}](<{link}>) — {len(d.pages)} page(s)")  # <…>: paths may contain spaces
     for folder in empty_folders:
         index.append(f"- {' / '.join(folder)} (empty folder)")
     (build / "INDEX.md").write_text("\n".join(index) + "\n")

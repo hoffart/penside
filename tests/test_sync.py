@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import sys
 import tarfile
 from pathlib import Path
@@ -91,7 +92,10 @@ def test_scope_only_selected_folder(env):
     # Never even fetched out-of-scope bodies.
     assert set(src.fetched) == {ids["Meeting"], ids["Meeting2"], ids["Alpha"], ids["Spec"]}
     assert (notes(cfg) / "Work" / "Projects" / "Spec" / "original.pdf").exists()
-    assert "Work / Empty (empty folder)" in (notes(cfg) / "INDEX.md").read_text()
+    index = (notes(cfg) / "INDEX.md").read_text()
+    assert "Work / Empty (empty folder)" in index
+    links = re.findall(r"\]\(<([^>]+)>\)", index)
+    assert links and all((notes(cfg) / link).is_file() for link in links)  # incl. titles with spaces
 
 
 def test_page_order_and_blank(env):

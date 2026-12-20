@@ -2,15 +2,21 @@
 
 _An unofficial tool; not affiliated with or endorsed by reMarkable AS._
 
-Licensed under the [Apache License 2.0](LICENSE).
+**macOS only.** remarkdown needs a Mac: it uses Apple Vision for OCR and launchd for scheduling. It does not run on Linux or Windows.
 
 One-way mirror of a reMarkable 2 (the whole library, or selected folders) into `~/Remarkdown/notes/` as Markdown, page PNGs and original PDFs, so local agents can `grep` and read your notes. It syncs over USB or Wi‑Fi every 5 minutes. The tablet is the source of truth: the Mac copy is rebuilt on every sync, and nothing is ever written to the tablet.
+
+## Requirements
+
+- macOS.
+- A reMarkable 2 with SSH access (standard on the device; see the setup below).
+- [uv](https://docs.astral.sh/uv/) and the Cairo graphics library: `brew install uv cairo`.
 
 ## Install
 
 ```sh
-uv tool install /path/to/remarkdown      # installs the `remarkdown` command
-remarkdown init                          # writes ~/.config/remarkdown/config.toml
+uv tool install git+https://github.com/hoffart/remarkdown   # installs the `remarkdown` command
+remarkdown init                                             # writes ~/.config/remarkdown/config.toml
 ```
 
 Edit `~/.config/remarkdown/config.toml` and choose what to mirror:
@@ -22,9 +28,7 @@ folders = ["Work", "Personal/Journal"]   # only these folders (and everything be
 
 Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is always at `notes/Personal/Journal/Day 1/`. Changing `folders` never moves a note.
 
-**Upgrading:** the old `folder = "X"` key is gone. Replace it with `folders = ["X"]`. Notes then move from `notes/…` to `notes/X/…`.
-
-**Existing mirrors:** Sync only replaces directories marked with `.remarkdown-mirror`. If you used an earlier version, move your existing `notes/` folder aside before the first sync or choose a fresh `output_dir`. Keep the old copy until you've verified the new mirror. Everything inside a marked mirror is replaced on each successful sync.
+**Existing files:** Sync only replaces directories it created, which it marks with `.remarkdown-mirror`. If `output_dir` already contains a `notes/` folder or a `STATUS.md` that remarkdown didn't create, sync stops with an error instead of touching them. Move them aside or choose another `output_dir`. Everything inside a marked mirror is replaced on each successful sync, so don't keep your own files there.
 
 ## One-time tablet setup
 
@@ -82,14 +86,16 @@ My reMarkable notes are in ~/Remarkdown/notes/ (read-only mirror; start with IND
 - A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/remarkdown`. Raw tablet files are deleted after rendering.
 - Pages are rendered with [rmc](https://github.com/ricklupton/rmc) and [rmscene](https://github.com/ricklupton/rmscene) to PNG. Typed text is extracted directly. Handwriting is OCR'd locally with Apple Vision (`languages` in the config). Nothing leaves the Mac.
 
-## Limitations (MVP)
+## Limitations
 
 - Renders v6 `.rm` pages (firmware 3.x) with rmc, and legacy v3/v5 pages (firmware 2.x, not yet edited on 3.x) with a simple built-in renderer: plain strokes, no pen textures. Pages that still fail to render are listed as "could not render" rather than dropped. Pages where the reader skipped data it doesn't understand (newer firmware) get a "Reader warning" in `note.md`; warnings in the log name the notebook and page.
 - PDF/EPUB: the original file is copied, and pages with annotations get an ink-only PNG; ink is not drawn over the PDF page. PDF text is not extracted into `note.md`.
 - No page templates (lines/grids) in the images, and no full-text index (use `rg`).
 - OCR quality on real handwriting is unmeasured.
 
-## Real-device checklist
+## Checking your setup
+
+After the first setup, or after a tablet firmware update:
 
 1. Set up as above, then `remarkdown sync` over USB. Check that `notes/INDEX.md` lists the notebooks in scope (with `folders` set: nothing from other folders).
 2. Open a few `note.md` files and their page PNGs. Compare them with the tablet, and check that handwriting OCR is roughly right.
@@ -98,7 +104,7 @@ My reMarkable notes are in ~/Remarkdown/notes/ (read-only mirror; start with IND
 5. Put the tablet to sleep and run `remarkdown sync`. It should report offline and leave the notes unchanged.
 6. `remarkdown schedule install`, wait 5 minutes, then run `remarkdown status`.
 
-If something breaks, `~/Library/Logs/remarkdown.log` and `STATUS.md` say why. For a rendering problem, a synthetic or non-private page that shows it is enough for a fix.
+If something breaks, `~/Library/Logs/remarkdown.log` and `STATUS.md` say why. To report a rendering problem, open an issue with a page that shows it. A test page you scribbled for the purpose is enough: never attach private notes.
 
 ## Development
 
@@ -107,3 +113,7 @@ uv sync && uv run pytest
 ```
 
 `tests/fixtures.py` builds a synthetic xochitl library: v6 pages written with rmscene, "handwriting" made of pen strokes traced from a script font, a PDF, decoy and trashed folders. `remarkdown sync --from-dir <xochitl copy>` syncs from a local directory instead of the tablet.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
