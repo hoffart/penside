@@ -56,7 +56,7 @@ def save_state(cfg: Config, state: dict) -> None:
 def write_status_md(cfg: Config, state: dict) -> None:
     a, s = state.get("last_attempt", {}), state.get("last_success", {})
     lines = [
-        "# rmnotes sync status", "",
+        "# remarkdown sync status", "",
         f"- {scope_label(cfg)}",
         f"- Last successful sync: {s.get('time', 'never')}"
         + (f" via {s.get('host')} — {s.get('documents')} documents, {s.get('pages')} pages" if s else ""),
@@ -88,7 +88,7 @@ def _ocr_status(d, do_ocr: bool) -> str:
 
 
 def _log_doc(i: int, width: int, total: int, status: str, doc, d, seconds: float | None, do_ocr: bool) -> None:
-    """One progress line per document (shown with `rmnotes sync -v`)."""
+    """One progress line per document (shown with `remarkdown sync -v`)."""
     rendered = sum(p.status == "rendered" for p in d.pages)
     errors = sum(p.status == "error" for p in d.pages)
     n = len(d.pages)

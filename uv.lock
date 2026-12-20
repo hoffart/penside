@@ -431,16 +431,7 @@ wheels = [
 ]
 
 [[package]]
-name = "rmc"
-version = "0.3.1.dev0"
-source = { git = "https://github.com/ricklupton/rmc.git#d140843eca0eed59a1211b26560a01cd530bcd65" }
-dependencies = [
-    { name = "click" },
-    { name = "rmscene" },
-]
-
-[[package]]
-name = "rmnotes"
+name = "remarkdown"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
@@ -465,6 +456,15 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
+
+[[package]]
+name = "rmc"
+version = "0.3.1.dev0"
+source = { git = "https://github.com/ricklupton/rmc.git#d140843eca0eed59a1211b26560a01cd530bcd65" }
+dependencies = [
+    { name = "click" },
+    { name = "rmscene" },
+]
 
 [[package]]
 name = "rmscene"

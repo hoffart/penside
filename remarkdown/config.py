@@ -1,4 +1,4 @@
-"""Load ~/.config/rmnotes/config.toml."""
+"""Load ~/.config/remarkdown/config.toml."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CONFIG_PATH = Path(os.environ.get("RMNOTES_CONFIG", "~/.config/rmnotes/config.toml")).expanduser()
+CONFIG_PATH = Path(os.environ.get("REMARKDOWN_CONFIG", "~/.config/remarkdown/config.toml")).expanduser()
 
 EXAMPLE = """\
-# rmnotes configuration
+# remarkdown configuration
 folders = ["Work"]              # tablet folders to mirror ("Work/Projects" for nested); [] or omit = whole library
 usb_host = "10.11.99.1"
 wifi_host = ""                  # e.g. "192.168.1.50" (fixed IP); empty = USB only
-identity_file = "~/.ssh/rmnotes"
-output_dir = "~/RMNotes"
+identity_file = "~/.ssh/remarkdown"
+output_dir = "~/Remarkdown"
 languages = ["en-US", "de-DE"]  # Apple Vision OCR languages
 """
 
@@ -25,10 +25,10 @@ class Config:
     folders: list[list[str]] = field(default_factory=list)  # tablet paths; [] = whole library
     usb_host: str = "10.11.99.1"
     wifi_host: str = ""
-    identity_file: Path = Path("~/.ssh/rmnotes").expanduser()
-    output_dir: Path = Path("~/RMNotes").expanduser()
+    identity_file: Path = Path("~/.ssh/remarkdown").expanduser()
+    output_dir: Path = Path("~/Remarkdown").expanduser()
     languages: list[str] = field(default_factory=lambda: ["en-US", "de-DE"])
-    cache_dir: Path = Path("~/Library/Caches/rmnotes").expanduser()
+    cache_dir: Path = Path("~/Library/Caches/remarkdown").expanduser()
 
     @property
     def hosts(self) -> list[str]:
@@ -58,7 +58,7 @@ def parse_folders(data: dict) -> list[list[str]]:
 def load(path: Path | None = None) -> Config:
     path = path or CONFIG_PATH
     if not path.exists():
-        raise FileNotFoundError(f"No config at {path}. Run `rmnotes init` to create one.")
+        raise FileNotFoundError(f"No config at {path}. Run `remarkdown init` to create one.")
     data = tomllib.loads(path.read_text())
     cfg = Config(folders=parse_folders(data))
     for key in ("usb_host", "wifi_host"):

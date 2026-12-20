@@ -86,7 +86,7 @@ class SshSource:
             "-o", "ServerAliveInterval=10",
             "-o", "ServerAliveCountMax=3",
             "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "HostKeyAlias=rmnotes-tablet",  # USB and Wi-Fi share one pinned host key
+            "-o", "HostKeyAlias=rmnotes-tablet",  # USB and Wi-Fi share one pinned host key (old name kept so existing pins stay valid)
             f"{self.user}@{host}", command,
         ]
 
