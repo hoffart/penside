@@ -10,14 +10,17 @@ One-way mirror of a reMarkable 2 (the whole library, or selected folders) into `
 
 - macOS.
 - A reMarkable 2 with SSH access (standard on the device; see the setup below).
-- [uv](https://docs.astral.sh/uv/) and the Cairo graphics library: `brew install uv cairo`.
+- [uv](https://docs.astral.sh/uv/) and the Cairo graphics library (installed below).
 
 ## Install
 
 ```sh
+brew install uv cairo                                       # uv installs Python tools; Cairo draws the page images
 uv tool install git+https://github.com/hoffart/remarkdown   # installs the `remarkdown` command
 remarkdown init                                             # writes ~/.config/remarkdown/config.toml
 ```
+
+**Why Cairo:** pages from current firmware (3.x) are converted to SVG with rmc, then drawn as PNG by `cairosvg`, which uses [Cairo](https://www.cairographics.org/), a C graphics library. uv installs only Python packages, so Cairo comes from Homebrew. Without it, syncs still finish, but those pages show up as "could not render", with no image and no OCR. Older firmware 2.x pages are drawn with Pillow and don't need Cairo.
 
 Edit `~/.config/remarkdown/config.toml` and choose what to mirror:
 
