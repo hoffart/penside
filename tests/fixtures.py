@@ -46,9 +46,16 @@ def text_strokes(text: str, y0: int = 400, size: int = 90) -> list[si.Line]:
     return lines
 
 
-def write_rm(path: Path, typed: str = "", ink: str = "") -> None:
+def eraser_stroke(y: float = 450) -> si.Line:
+    """A pixel-eraser stroke across the page (tool ERASER, as firmware 3.x writes it)."""
+    pts = [si.Point(x=float(x), y=y, speed=0, direction=0, width=20, pressure=100) for x in (-600, 0, 600)]
+    return si.Line(color=si.PenColor.BLACK, tool=si.Pen.ERASER, points=pts, thickness_scale=2.0, starting_length=0.0)
+
+
+def write_rm(path: Path, typed: str = "", ink: str = "", eraser: bool = False) -> None:
     blocks = list(simple_text_document(typed or " "))
-    for i, line in enumerate(text_strokes(ink) if ink else []):
+    strokes = (text_strokes(ink) if ink else []) + ([eraser_stroke()] if eraser else [])
+    for i, line in enumerate(strokes):
         blocks.append(SceneLineItemBlock(
             parent_id=CrdtId(0, 11),
             item=CrdtSequenceItem(item_id=CrdtId(2, 100 + i), left_id=CrdtId(0, 0), right_id=CrdtId(0, 0),
@@ -101,7 +108,7 @@ class Library:
         return u
 
     def notebook(self, name: str, parent: str, pages: list[dict], key: str | None = None, **extra) -> str:
-        """pages: list of {"typed": str, "ink": str}, {"v5": ink} (legacy format) or {} for a blank page."""
+        """pages: list of {"typed": str, "ink": str, "eraser": bool}, {"v5": ink} (legacy format) or {} for a blank page."""
         u = uid(key or f"doc:{parent}:{name}")
         self.meta(u, name, parent, "DocumentType", **extra)
         self._content(u, "notebook", pages)
@@ -123,7 +130,7 @@ class Library:
             if page.get("v5"):
                 write_rm_v5(self.root / u / f"{pid}.rm", page["v5"])
             elif page:
-                write_rm(self.root / u / f"{pid}.rm", page.get("typed", ""), page.get("ink", ""))
+                write_rm(self.root / u / f"{pid}.rm", page.get("typed", ""), page.get("ink", ""), page.get("eraser", False))
         cpages.append({"id": uid(f"deleted:{u}"), "idx": {"value": "ba0"}, "deleted": {"value": 1}})
         (self.root / f"{u}.content").write_text(json.dumps(
             {"fileType": file_type, "formatVersion": 2, "cPages": {"pages": cpages}}))

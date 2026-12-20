@@ -376,6 +376,20 @@ def test_legacy_v5_page_renders(env):
         assert status.startswith("OCR ") and "chars on 1/2 pages" in status, status
 
 
+def test_pixel_eraser_page_renders(env):
+    """rmc crashes on pixel-eraser strokes ("'int' object is not iterable"); remarkdown works around it."""
+    cfg, lib, ids = env
+    fixtures.Library(lib).notebook("Erased", ids["Work"], [{"ink": "Ask Nina Friday", "eraser": True}, {"eraser": True}])
+    state = run(cfg, LocalSource(lib))
+    assert state["last_attempt"]["result"] == "ok", state
+    md = (notes(cfg) / "Work" / "Erased" / "note.md").read_text()
+    assert "could not render" not in md, md
+    from PIL import Image
+    pages = notes(cfg) / "Work" / "Erased" / "pages"
+    assert Image.open(pages / "0001.png").convert("L").getextrema()[0] < 50  # ink survives
+    assert Image.open(pages / "0002.png").convert("L").getextrema()[0] > 200  # eraser alone draws nothing dark
+
+
 def test_verbose_prints_one_line_per_doc(env, capsys):
     cfg, lib, _ = env
     from remarkdown import cli

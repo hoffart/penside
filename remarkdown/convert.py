@@ -14,7 +14,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-CONVERTER_VERSION = 3  # bump to force re-render of all cached documents
+CONVERTER_VERSION = 4  # bump to force re-render of all cached documents
 RENDER_SCALE = 226 / 72  # rmc emits points; scale back to the tablet's native pixels
 
 
@@ -177,6 +177,28 @@ def where(e: BaseException) -> str:
     return f"{Path(tb[-1].filename).name}:{tb[-1].lineno} in {tb[-1].name}" if tb else "?"
 
 
+ERASER_RGBA = (255, 255, 255, 255)  # pixel eraser paints the background, as on the device
+
+
+def _patch_rmc_eraser() -> None:
+    """Work around an rmc bug: Pen.create gives the pixel eraser the color id 2 instead of an RGBA
+    tuple, so any page with an eraser stroke fails with "'int' object is not iterable"."""
+    from rmc.exporters.writing_tools import Pen
+
+    create = Pen.__dict__["create"].__func__
+    if getattr(create, "_remarkdown_eraser_fix", False):
+        return
+
+    def fixed_create(cls, pen_nr, color_id, width):
+        pen = create(cls, pen_nr, color_id, width)
+        if isinstance(pen.base_color, int):
+            pen.base_color = ERASER_RGBA
+        return pen
+
+    fixed_create._remarkdown_eraser_fix = True
+    Pen.create = classmethod(fixed_create)
+
+
 def render_page(rm_path: Path, png_path: Path) -> list[str]:
     """Render a .rm page (v6, or legacy v3/v5) to PNG; return its typed text lines."""
     data = rm_path.read_bytes()
@@ -187,6 +209,8 @@ def render_page(rm_path: Path, png_path: Path) -> list[str]:
     import cairosvg
     from rmc.exporters.svg import tree_to_svg
     from rmscene import read_tree
+
+    _patch_rmc_eraser()
 
     tree = read_tree(io.BytesIO(data))
     svg = io.StringIO()
