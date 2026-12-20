@@ -119,7 +119,7 @@ claude mcp add --scope user remarkdown -- remarkdown mcp
 ## How it works
 
 - Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of one document's files, using a regex-validated UUID. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is.
-- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/remarkdown`. Raw tablet files are deleted after rendering.
+- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/remarkdown`. Raw tablet files are deleted after rendering. On the first sync after upgrading from 0.2.0 or earlier, move the existing cache directory aside or set `cache_dir` to an empty directory. Sync rebuilds the cache from the tablet.
 - Pages are rendered with [rmc](https://github.com/ricklupton/rmc) and [rmscene](https://github.com/ricklupton/rmscene) to PNG. Typed text is extracted directly. Handwriting is OCR'd locally with Apple Vision (`languages` in the config). Nothing leaves the Mac.
 
 ## Limitations

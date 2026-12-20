@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from . import convert
 from .config import Config
-from .device import DeviceError, Offline
+from .device import DeviceError, Offline, check_uuid
 from .tree import ScopeError, resolve
 
 log = logging.getLogger(__name__)
@@ -142,14 +143,31 @@ def _log_doc(i: int, width: int, total: int, status: str, doc, d, seconds: float
 
 def run(cfg: Config, source, do_ocr: bool = True) -> dict:
     """Run one sync. Returns the state dict. Raises nothing for offline/device errors."""
-    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
-    lock = open(cfg.cache_dir / "lock", "w")
+    cache = cfg.cache_dir
+    cache.mkdir(parents=True, exist_ok=True)
+    unsafe = f"Refusing unverified cache {cache}. Move the old cache aside or configure an empty cache_dir."
+    if cache.is_symlink():
+        return {"last_attempt": {"time": _now(), "result": "error", "message": unsafe}}
+    fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        log.info("another sync is running; skipping")
-        return load_state(cfg)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log.info("another sync is running; skipping")
+            return load_state(cfg)
+        marker = cache / ".remarkdown-cache"
+        if not any(cache.iterdir()):
+            with marker.open("xb") as file:
+                file.write(b"remarkdown cache v1\n")
+        if (marker.is_symlink() or not marker.is_file() or marker.read_bytes() != b"remarkdown cache v1\n"
+                or any(p.is_symlink() for p in cache.iterdir())):
+            return {"last_attempt": {"time": _now(), "result": "error", "message": unsafe}}
+        return _run_locked(cfg, source, do_ocr)
+    finally:
+        os.close(fd)
 
+
+def _run_locked(cfg: Config, source, do_ocr: bool) -> dict:
     state = load_state(cfg)
     started = time.monotonic()
     attempt = {"time": _now()}
@@ -174,7 +192,6 @@ def run(cfg: Config, source, do_ocr: bool = True) -> dict:
         attempt.update(result="error", message=f"{type(e).__name__}: {e}")
     state["last_attempt"] = attempt
     save_state(cfg, state, write_status=write_status)
-    lock.close()
     return state
 
 
@@ -196,6 +213,7 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
     changed = 0
     width = len(str(len(docs)))
     for i, doc in enumerate(docs, start=1):
+        check_uuid(doc.uuid)
         started = time.monotonic()
         dest = derived_root / doc.uuid
         stamp = {"last_modified": doc.last_modified, "converter": convert.CONVERTER_VERSION, "ocr": do_ocr,

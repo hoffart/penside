@@ -5,7 +5,10 @@ Only reads files under <output_dir>/notes and <output_dir>/STATUS.md. Never sync
 
 from __future__ import annotations
 
+import os
 import re
+import stat
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -41,13 +44,36 @@ class Notes:
     """The notes mirror on disk, as written by sync (one note.md per notebook directory)."""
 
     def __init__(self, output_dir: Path):
-        self.output_dir = output_dir
-        self.root = output_dir / "notes"
+        self.output_dir = output_dir.resolve()
+        self.root = self.output_dir / "notes"
+
+    def read_file(self, path: Path) -> bytes:
+        parts = path.relative_to(self.output_dir).parts
+        if ".." in parts:
+            raise ToolError("Invalid mirror path.")
+        # Open each component relative to its parent fd so a concurrent
+        # rename cannot redirect a checked path through a symlink.
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            with ExitStack() as stack:
+                directory = os.open(self.output_dir, directory_flags)
+                stack.callback(os.close, directory)
+                for part in parts[:-1]:
+                    directory = os.open(part, directory_flags, dir_fd=directory)
+                    stack.callback(os.close, directory)
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                stack.callback(os.close, fd)
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ToolError("Expected a regular mirror file.")
+                with os.fdopen(fd, "rb", closefd=False) as file:
+                    return file.read()
+        except OSError as exc:
+            raise ToolError("Mirror file unavailable. Run `remarkdown sync` and retry.") from exc
 
     def _require_root(self) -> Path:
-        if not (self.root / "INDEX.md").is_file():
+        if self.root.is_symlink() or not (self.root / "INDEX.md").is_file():
             raise ToolError(f"No notes at {self.root} yet. Run `remarkdown sync` first.")
-        return self.root.resolve()
+        return self.root
 
     def notebook_dir(self, notebook: str) -> Path:
         """Resolve a notebook path like "Work/Projects/Spec" safely inside the mirror."""
@@ -57,8 +83,8 @@ class Notes:
         missing = ToolError(f"No notebook {notebook!r}. Use list_notebooks or search_notes to find notebook paths.")
         if not name or rel.is_absolute() or ".." in rel.parts:
             raise missing
-        path = (root / rel).resolve()
-        if not path.is_relative_to(root) or not (path / "note.md").is_file():
+        path = root / rel
+        if not (path / "note.md").is_file():
             raise missing
         return path
 
@@ -67,7 +93,7 @@ class Notes:
         return sorted(p.parent for p in root.rglob("note.md") if p.is_file())
 
     def rel(self, path: Path) -> str:
-        return path.relative_to(self.root.resolve()).as_posix()
+        return path.relative_to(self.root).as_posix()
 
 
 def _header_and_pages(text: str) -> tuple[str, dict[int, str]]:
@@ -82,7 +108,7 @@ def _header_and_pages(text: str) -> tuple[str, dict[int, str]]:
 
 
 def _summary(notes: Notes, path: Path) -> dict[str, Any]:
-    header, _ = _header_and_pages((path / "note.md").read_text())
+    header, _ = _header_and_pages(notes.read_file(path / "note.md").decode())
     fields = dict(re.findall(r"^- ([^:]+): (.*)$", header, re.MULTILINE))
     title = next(iter(re.findall(r"^# (.*)$", header, re.MULTILINE)), path.name)
     kind, _, pages = fields.get("Type", "").partition(", ")
@@ -110,7 +136,7 @@ def build_server(output_dir: Path) -> MCPServer:
         status = output_dir / "STATUS.md"
         if not status.is_file():
             raise ToolError("No sync has run yet. Run `remarkdown sync` first.")
-        return status.read_text()
+        return notes.read_file(notes.output_dir / "STATUS.md").decode()
 
     @server.tool(annotations=READ_ONLY)
     def list_notebooks(folder: str = "") -> dict[str, Any]:
@@ -145,7 +171,7 @@ def build_server(output_dir: Path) -> MCPServer:
                 continue
             if all(t in title for t in terms):  # the notebook itself matches: one result, no page
                 results.append({"notebook": rel, "page": None, "matches": [f"title: {rel}"]})
-            _, pages = _header_and_pages((path / "note.md").read_text())
+            _, pages = _header_and_pages(notes.read_file(path / "note.md").decode())
             for number, section in pages.items():
                 text = section.casefold()
                 # Every word on the page or in the notebook's path, and at least one on the page.
@@ -163,7 +189,7 @@ def build_server(output_dir: Path) -> MCPServer:
         """Read a notebook's note.md: metadata, then per page the typed text and handwriting OCR.
         Pass `page` to read only that page (long notebooks and PDFs can have hundreds of pages).
         OCR text is unverified: check important details with get_page_image."""
-        text = (notes.notebook_dir(notebook) / "note.md").read_text()
+        text = notes.read_file(notes.notebook_dir(notebook) / "note.md").decode()
         if page is None:
             return text
         header, pages = _header_and_pages(text)
@@ -178,7 +204,7 @@ def build_server(output_dir: Path) -> MCPServer:
         image = notes.notebook_dir(notebook) / "pages" / f"{page:04d}.png"
         if page < 1 or not image.is_file():
             raise ToolError(f"{notebook!r} page {page} has no image (blank, not rendered, or a PDF page without ink).")
-        return Image(path=image)
+        return Image(data=notes.read_file(image), format="png")
 
     return server
 

@@ -104,3 +104,22 @@ def test_cli_serves_over_stdio(synced, tmp_path):
     result = call(params, "search_notes", query="zebracanary")
     assert data(result)["results"] == [
         {"notebook": "Work/Meeting", "page": 1, "matches": ["second meeting zebracanary"]}]
+
+
+def test_mcp_rejects_linked_files(synced, tmp_path):
+    server = build_server(synced.output_dir)
+    external = tmp_path / "outside"
+    external.write_text("external content")
+    book = synced.output_dir / "notes" / synced.meeting
+    for path in (book / "note.md", book / "pages/0002.png", synced.output_dir / "STATUS.md"):
+        path.unlink()
+        path.symlink_to(external)
+    for tool, args in [
+        ("read_notebook", {"notebook": synced.meeting}),
+        ("search_notes", {"query": "external"}),
+        ("list_notebooks", {}),
+        ("get_page_image", {"notebook": synced.meeting, "page": 2}),
+        ("sync_status", {}),
+    ]:
+        result = call(server, tool, **args)
+        assert result.is_error and "external content" not in text(result)

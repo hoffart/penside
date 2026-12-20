@@ -442,3 +442,13 @@ def test_render_error_says_where(env):
     run(cfg, LocalSource(lib))
     md = (notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md").read_text()
     assert "could not render (" in md and ".py:" in md and " in " in md
+
+
+def test_unmarked_cache_is_preserved(env):
+    cfg, lib, _ = env
+    scratch = cfg.cache_dir / "metadata-scratch"
+    scratch.mkdir(parents=True)
+    (scratch / "keep").write_text("private")
+    assert run(cfg, LocalSource(lib))["last_attempt"]["result"] == "error"
+    assert (scratch / "keep").read_text() == "private"
+    assert list(cfg.cache_dir.iterdir()) == [scratch]
