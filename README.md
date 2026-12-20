@@ -2,6 +2,8 @@
 
 _An unofficial tool; not affiliated with or endorsed by reMarkable AS._
 
+Licensed under the [Apache License 2.0](LICENSE).
+
 One-way mirror of a reMarkable 2 (the whole library, or selected folders) into `~/Remarkdown/notes/` as Markdown, page PNGs and original PDFs, so local agents can `grep` and read your notes. It syncs over USB or Wi‑Fi every 5 minutes. The tablet is the source of truth: the Mac copy is rebuilt on every sync, and nothing is ever written to the tablet.
 
 ## Install
@@ -21,6 +23,8 @@ folders = ["Work", "Personal/Journal"]   # only these folders (and everything be
 Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is always at `notes/Personal/Journal/Day 1/`. Changing `folders` never moves a note.
 
 **Upgrading:** the old `folder = "X"` key is gone. Replace it with `folders = ["X"]`. Notes then move from `notes/…` to `notes/X/…`.
+
+**Existing mirrors:** Sync only replaces directories marked with `.remarkdown-mirror`. If you used an earlier version, move your existing `notes/` folder aside before the first sync or choose a fresh `output_dir`. Keep the old copy until you've verified the new mirror. Everything inside a marked mirror is replaced on each successful sync.
 
 ## One-time tablet setup
 

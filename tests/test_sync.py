@@ -39,6 +39,45 @@ def run(cfg, source, ocr=False):
     return state
 
 
+@pytest.mark.parametrize("name", ["notes", ".notes.building", ".notes.old"])
+def test_unowned_tree_preserved(env, name):
+    cfg, lib, _ = env
+    tree = cfg.output_dir / name
+    tree.mkdir(parents=True)
+    private = tree / "private.txt"
+    private.write_text("keep me")
+    src = LocalSource(lib)
+    attempt = run(cfg, src)["last_attempt"]
+    assert attempt["result"] == "error" and str(tree) in attempt["message"]
+    assert private.read_text() == "keep me"
+    assert src.fetched == []
+    assert not (cfg.output_dir / "STATUS.md").exists()
+
+
+def test_mirror_marker_required_on_every_sync(env):
+    cfg, lib, _ = env
+    src = LocalSource(lib)
+    assert run(cfg, src)["last_attempt"]["result"] == "ok"
+    marker = notes(cfg) / sync.MARKER
+    marker.write_text("invalid")
+    assert run(cfg, src)["last_attempt"]["result"] == "error"
+    assert marker.read_text() == "invalid"
+    marker.unlink()
+    marker.symlink_to(cfg.output_dir / "other")
+    marker.write_bytes(sync.MARKER_CONTENT)
+    assert run(cfg, src)["last_attempt"]["result"] == "error"
+    assert marker.is_symlink()
+
+
+def test_unrelated_status_preserved(env):
+    cfg, lib, _ = env
+    cfg.output_dir.mkdir()
+    status = cfg.output_dir / "STATUS.md"
+    status.write_text("other project")
+    assert run(cfg, LocalSource(lib))["last_attempt"]["result"] == "error"
+    assert status.read_text() == "other project"
+
+
 def test_scope_only_selected_folder(env):
     cfg, lib, ids = env
     src = LocalSource(lib)
@@ -141,7 +180,7 @@ def test_empty_folder_publishes_empty_view(env):
         (lib / f"{ids[key]}.metadata").write_text(json.dumps(m))
     state = run(cfg, LocalSource(lib))
     assert state["last_success"]["documents"] == 0
-    assert sorted(p.name for p in notes(cfg).iterdir()) == ["INDEX.md"]
+    assert {p.name for p in notes(cfg).iterdir()} == {sync.MARKER, "INDEX.md"}
     assert "Work (empty folder)" in (notes(cfg) / "INDEX.md").read_text()
 
 

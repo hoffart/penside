@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 import time
 import unicodedata
 from datetime import datetime
@@ -18,6 +19,34 @@ from .device import DeviceError, Offline
 from .tree import ScopeError, resolve
 
 log = logging.getLogger(__name__)
+
+MARKER = ".remarkdown-mirror"
+MARKER_CONTENT = b"remarkdown notes v1\n"
+
+
+class UnsafeOutput(Exception):
+    """A reserved output path may contain unrelated files."""
+
+
+def _check_mirror(path: Path) -> None:
+    if not path.is_symlink():
+        if not path.exists():
+            return
+        marker = path / MARKER
+        if path.is_dir() and not marker.is_symlink() and marker.is_file() and marker.read_bytes() == MARKER_CONTENT:
+            return
+    raise UnsafeOutput(f"Refusing to replace unverified mirror {path}. Move it aside or choose a new output_dir.")
+
+
+def _check_status(path: Path) -> None:
+    if not path.is_symlink():
+        if not path.exists():
+            return
+        if path.is_file():
+            with path.open("rb") as status:
+                if status.readline(100) == b"# remarkdown sync status\n":
+                    return
+    raise UnsafeOutput(f"Refusing to overwrite {path}. Move it aside or choose a new output_dir.")
 
 
 def _now() -> str:
@@ -45,12 +74,13 @@ def load_state(cfg: Config) -> dict:
         return {}
 
 
-def save_state(cfg: Config, state: dict) -> None:
+def save_state(cfg: Config, state: dict, *, write_status: bool = True) -> None:
     cfg.cache_dir.mkdir(parents=True, exist_ok=True)
     tmp = cfg.cache_dir / "state.json.tmp"
     tmp.write_text(json.dumps(state, indent=1))
     tmp.replace(cfg.cache_dir / "state.json")
-    write_status_md(cfg, state)
+    if write_status:
+        write_status_md(cfg, state)
 
 
 def write_status_md(cfg: Config, state: dict) -> None:
@@ -66,9 +96,11 @@ def write_status_md(cfg: Config, state: dict) -> None:
         "Notes reflect the tablet as of the last successful sync. If that is old, tell the user the data may be stale.",
     ]
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
-    tmp = cfg.output_dir / ".STATUS.md.tmp"
-    tmp.write_text("\n".join(lines) + "\n")
-    tmp.replace(cfg.output_dir / "STATUS.md")
+    status = cfg.output_dir / "STATUS.md"
+    _check_status(status)
+    with tempfile.NamedTemporaryFile(dir=cfg.output_dir, delete=False) as tmp:
+        tmp.write(("\n".join(lines) + "\n").encode())
+    Path(tmp.name).replace(status)
 
 
 def _ocr_status(d, do_ocr: bool) -> str:
@@ -121,11 +153,18 @@ def run(cfg: Config, source, do_ocr: bool = True) -> dict:
     state = load_state(cfg)
     started = time.monotonic()
     attempt = {"time": _now()}
+    write_status = True
     try:
+        _check_status(cfg.output_dir / "STATUS.md")
+        for name in ("notes", ".notes.building", ".notes.old"):
+            _check_mirror(cfg.output_dir / name)
         summary = _sync(cfg, source, do_ocr)
         attempt.update(result="ok", host=source.host)
         state["last_success"] = {"time": attempt["time"], "host": source.host, **summary,
                                  "seconds": round(time.monotonic() - started, 1)}
+    except UnsafeOutput as e:
+        write_status = False
+        attempt.update(result="error", message=str(e))
     except Offline as e:
         attempt.update(result="offline", message=str(e))
     except (DeviceError, ScopeError) as e:
@@ -134,7 +173,7 @@ def run(cfg: Config, source, do_ocr: bool = True) -> dict:
         log.exception("sync failed")
         attempt.update(result="error", message=f"{type(e).__name__}: {e}")
     state["last_attempt"] = attempt
-    save_state(cfg, state)
+    save_state(cfg, state, write_status=write_status)
     lock.close()
     return state
 
@@ -185,8 +224,11 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
     out = cfg.output_dir
     out.mkdir(parents=True, exist_ok=True)
     build = out / ".notes.building"
-    shutil.rmtree(build, ignore_errors=True)
+    _check_mirror(build)
+    if build.exists():
+        shutil.rmtree(build)
     build.mkdir()
+    (build / MARKER).write_bytes(MARKER_CONTENT)
     # Reserve folder paths so a document named like a sibling folder can't merge into it.
     used: set[str] = set()
     for parts in [d.folder for d in docs] + empty_folders:
@@ -213,11 +255,24 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
 
     # Swap into place; the old tree survives until the new one is complete.
     live, old = out / "notes", out / ".notes.old"
-    shutil.rmtree(old, ignore_errors=True)
+    _check_mirror(live)
+    _check_mirror(old)
+    _check_mirror(build)
+    if old.exists() and not live.exists():
+        old.rename(live)
+    if old.exists():
+        shutil.rmtree(old)
     if live.exists():
         live.rename(old)
-    build.rename(live)
-    shutil.rmtree(old, ignore_errors=True)
+    try:
+        build.rename(live)
+    except OSError:
+        if old.exists() and not live.exists():
+            old.rename(live)
+        raise
+    _check_mirror(old)
+    if old.exists():
+        shutil.rmtree(old)
 
     # Drop cached renderings of documents no longer in scope.
     keep = {d.uuid for d in docs}

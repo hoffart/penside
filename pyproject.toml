@@ -1,11 +1,13 @@
 [project]
 name = "remarkdown"
 version = "0.1.0"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 description = "One-way reMarkable 2 folder mirror for local agents"
 requires-python = ">=3.11"
 dependencies = [
   "rmscene>=0.6",
-  "rmc @ git+https://github.com/ricklupton/rmc.git",
+  "rmc @ git+https://github.com/ricklupton/rmc.git@d140843eca0eed59a1211b26560a01cd530bcd65",
   "cairosvg>=2.7",
   "ocrmac>=1.0",
 ]

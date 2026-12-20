@@ -450,7 +450,7 @@ dev = [
 requires-dist = [
     { name = "cairosvg", specifier = ">=2.7" },
     { name = "ocrmac", specifier = ">=1.0" },
-    { name = "rmc", git = "https://github.com/ricklupton/rmc.git" },
+    { name = "rmc", git = "https://github.com/ricklupton/rmc.git?rev=d140843eca0eed59a1211b26560a01cd530bcd65" },
     { name = "rmscene", specifier = ">=0.6" },
 ]
 
@@ -460,7 +460,7 @@ dev = [{ name = "pytest", specifier = ">=8" }]
 [[package]]
 name = "rmc"
 version = "0.3.1.dev0"
-source = { git = "https://github.com/ricklupton/rmc.git#d140843eca0eed59a1211b26560a01cd530bcd65" }
+source = { git = "https://github.com/ricklupton/rmc.git?rev=d140843eca0eed59a1211b26560a01cd530bcd65#d140843eca0eed59a1211b26560a01cd530bcd65" }
 dependencies = [
     { name = "click" },
     { name = "rmscene" },
