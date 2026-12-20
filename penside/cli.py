@@ -81,6 +81,37 @@ def cmd_schedule(args) -> int:
     return 0
 
 
+def cmd_ocr_test(args) -> int:
+    """Compare OCR engines, with and without preprocessing, on page PNGs."""
+    from . import convert
+
+    try:
+        languages = config_mod.load().languages
+    except (FileNotFoundError, ValueError):
+        languages = config_mod.Config().languages
+    for png in args.images:
+        path = Path(png).expanduser()
+        if not path.is_file():
+            print(f"not a file: {path}", file=sys.stderr)
+            return 2
+        print(f"=== {path}")
+        prepared = convert.prepare_for_ocr(path)
+        for engine in convert.OCR_ENGINES:
+            for label, image in (("raw", path), ("prepared", prepared)):
+                print(f"--- {engine}, {label}")
+                if image is None:
+                    print("(no ink)")
+                    continue
+                try:
+                    lines = convert.recognize(image, languages, engine)
+                except Exception as e:
+                    print(f"(failed: {type(e).__name__}: {e})")
+                    continue
+                print("\n".join(lines) if lines else "(no text)")
+        print()
+    return 0
+
+
 def cmd_mcp(args) -> int:
     from . import mcp_server  # imported here: the MCP SDK is only needed for this command
 
@@ -102,6 +133,9 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("action", choices=["install", "remove"])
     sc.add_argument("--interval", type=int, default=300, help="seconds between syncs (default 300)")
     sc.set_defaults(func=cmd_schedule)
+    o = sub.add_parser("ocr-test", help="compare OCR engines on page PNGs")
+    o.add_argument("images", nargs="+", help="page PNGs, e.g. ~/Penside/notes/.../pages/0001.png")
+    o.set_defaults(func=cmd_ocr_test)
     sub.add_parser("mcp", help="run a read-only MCP server (stdio) for agents").set_defaults(func=cmd_mcp)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")

@@ -2,7 +2,7 @@
 
 _An unofficial tool; not affiliated with or endorsed by reMarkable AS._
 
-**macOS only.** penside needs a Mac: it uses Apple Vision for OCR and launchd for scheduling. It does not run on Linux or Windows.
+**macOS only.** penside needs a Mac: it uses Apple's on-device text recognition (Live Text / Vision) for OCR and launchd for scheduling. It does not run on Linux or Windows.
 
 One-way mirror of a reMarkable 2 (the whole library, or selected folders) into `~/Penside/notes/` as Markdown, page PNGs and original PDFs, so local agents can `grep` and read your notes. It syncs over USB or Wi‑Fi every 5 minutes. The tablet is the source of truth: the Mac copy is rebuilt on every sync, and nothing is ever written to the tablet.
 
@@ -69,6 +69,7 @@ Your config still names your old SSH key and output directory, so nothing else h
 | Command | What it does |
 | --- | --- |
 | `penside sync [-v] [--no-ocr]` | Sync once. `-v` prints one line per document (new / updated / cached, pages, render errors, OCR status with characters extracted, time). Tries USB, then Wi‑Fi. If neither is reachable, it records "offline" and exits 0. |
+| `penside ocr-test <page.png>...` | Prints the text each OCR engine (Live Text, Vision) finds on the given page PNGs, with and without preprocessing, to see which works best for your handwriting. |
 | `penside status` | Shows `~/Penside/STATUS.md`. |
 | `penside schedule install/remove` | Installs or removes the launchd job (log: `~/Library/Logs/penside.log`). |
 
@@ -135,14 +136,14 @@ claude mcp add --scope user penside -- penside mcp
 
 - Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of one document's files, using a regex-validated UUID. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is.
 - A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering. If `cache_dir` points to a cache made by remarkdown 0.2.0 or earlier, move it aside or set `cache_dir` to an empty directory. Sync rebuilds the cache from the tablet.
-- Pages are rendered with [rmc](https://github.com/ricklupton/rmc) and [rmscene](https://github.com/ricklupton/rmscene) to PNG. Typed text is extracted directly. Handwriting is OCR'd locally with Apple Vision (`languages` in the config). Nothing leaves the Mac.
+- Pages are rendered with [rmc](https://github.com/ricklupton/rmc) and [rmscene](https://github.com/ricklupton/rmscene) to PNG. Typed text is extracted directly. Handwriting is OCR'd locally with Apple's Live Text engine, or Apple Vision if Live Text is unavailable or `ocr_engine = "vision"` is set (`languages` in the config). Before OCR, strokes are thickened and the page is cropped to the ink; the saved PNG is not changed. Changing `ocr_engine` or `languages` re-OCRs every page on the next sync. Nothing leaves the Mac.
 
 ## Limitations
 
 - Renders v6 `.rm` pages (firmware 3.x) with rmc, and legacy v3/v5 pages (firmware 2.x, not yet edited on 3.x) with a simple built-in renderer: plain strokes, no pen textures. Pages that still fail to render are listed as "could not render" rather than dropped. Pages where the reader skipped data it doesn't understand (newer firmware) get a "Reader warning" in `note.md`; warnings in the log name the notebook and page.
 - PDF/EPUB: the original file is copied, and pages with annotations get an ink-only PNG; ink is not drawn over the PDF page. PDF text is not extracted into `note.md`.
 - No page templates (lines/grids) in the images, and no full-text index (use `rg`).
-- OCR quality on real handwriting is unmeasured.
+- OCR quality depends a lot on the handwriting. Run `penside ocr-test` on a few of your page PNGs to compare the engines, and set `ocr_engine` to the better one.
 
 ## Checking your setup
 

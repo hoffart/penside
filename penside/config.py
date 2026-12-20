@@ -17,7 +17,8 @@ usb_host = "10.11.99.1"
 wifi_host = ""                  # e.g. "192.168.1.50" (fixed IP); empty = USB only
 identity_file = "~/.ssh/penside"
 output_dir = "~/Penside"
-languages = ["en-US", "de-DE"]  # Apple Vision OCR languages
+languages = ["en-US", "de-DE"]  # OCR languages
+ocr_engine = "livetext"         # "livetext" (Apple Live Text, better on handwriting) or "vision"
 """
 
 
@@ -30,6 +31,7 @@ class Config:
     output_dir: Path = Path("~/Penside").expanduser()
     languages: list[str] = field(default_factory=lambda: ["en-US", "de-DE"])
     cache_dir: Path = Path("~/Library/Caches/penside").expanduser()
+    ocr_engine: str = "livetext"
 
     @property
     def hosts(self) -> list[str]:
@@ -73,4 +75,9 @@ def load(path: Path | None = None) -> Config:
             setattr(cfg, key, Path(data[key]).expanduser())
     if "languages" in data:
         cfg.languages = list(data["languages"])
+    if "ocr_engine" in data:
+        engine = str(data["ocr_engine"]).strip().lower()
+        if engine not in ("livetext", "vision"):
+            raise ValueError(f"config: ocr_engine must be \"livetext\" or \"vision\", not {data['ocr_engine']!r}")
+        cfg.ocr_engine = engine
     return cfg

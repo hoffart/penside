@@ -14,7 +14,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-CONVERTER_VERSION = 4  # bump to force re-render of all cached documents
+CONVERTER_VERSION = 5  # bump to force re-render of all cached documents
 RENDER_SCALE = 226 / 72  # rmc emits points; scale back to the tablet's native pixels
 
 
@@ -220,16 +220,57 @@ def render_page(rm_path: Path, png_path: Path) -> list[str]:
     return typed_text(tree)
 
 
-def ocr(png_path: Path, languages: list[str]) -> list[str]:
+OCR_ENGINES = ("livetext", "vision")
+_livetext_ok: bool | None = None  # None = not tried yet; False = unavailable, use Vision
+
+
+def prepare_for_ocr(png_path: Path):
+    """Grayscale, thicken strokes and crop to the ink, so handwriting is bolder and larger.
+    Returns a PIL image, or None for a page without ink. The page PNG on disk is not changed."""
+    from PIL import Image, ImageFilter, ImageOps
+
+    img = Image.open(png_path).convert("L").filter(ImageFilter.MinFilter(3))
+    box = ImageOps.invert(img).point(lambda v: 255 if v > 64 else 0).getbbox()
+    if not box:
+        return None
+    m = 40
+    return img.crop((max(box[0] - m, 0), max(box[1] - m, 0),
+                     min(box[2] + m, img.width), min(box[3] + m, img.height))).convert("RGB")
+
+
+def recognize(image, languages: list[str], engine: str) -> list[str]:
+    """Run one engine on a path or PIL image; one string per recognized line."""
     from ocrmac import ocrmac
 
-    results = ocrmac.OCR(str(png_path), recognition_level="accurate",
-                         language_preference=languages or None).recognize()
-    return [text.strip() for text, _conf, _bbox in results if text.strip()]
+    image = str(image) if isinstance(image, Path) else image
+    if engine == "livetext":
+        results = ocrmac.OCR(image, framework="livetext", language_preference=languages or None,
+                             unit="line").recognize()
+    else:
+        results = ocrmac.OCR(image, recognition_level="accurate",
+                             language_preference=languages or None).recognize()
+    return [r[0].strip() for r in results if r[0].strip()]
+
+
+def ocr(png_path: Path, languages: list[str], engine: str = "livetext") -> list[str]:
+    global _livetext_ok
+    img = prepare_for_ocr(png_path)
+    if img is None:
+        return []
+    if engine == "livetext" and _livetext_ok is not False:
+        try:
+            lines = recognize(img, languages, "livetext")
+            _livetext_ok = True
+            return lines
+        except (ImportError, ValueError) as e:
+            if _livetext_ok is None:
+                log.warning("Live Text OCR unavailable (%s); using Apple Vision instead", e)
+            _livetext_ok = False
+    return recognize(img, languages, "vision")
 
 
 def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool = True,
-            title: str = "") -> Derived:
+            title: str = "", engine: str = "livetext") -> Derived:
     """raw holds <uuid>.content, <uuid>.pdf, <uuid>/<page>.rm ...; write results into out."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "pages").mkdir(exist_ok=True)
@@ -269,7 +310,7 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
             if page.image and do_ocr:
                 try:
                     typed = {t.lstrip("-*[]x ").strip().casefold() for t in page.typed}
-                    page.ocr = [t for t in ocr(out / page.image, languages) if t.casefold() not in typed]
+                    page.ocr = [t for t in ocr(out / page.image, languages, engine) if t.casefold() not in typed]
                 except Exception as e:
                     page.note = f"OCR failed ({type(e).__name__})"
         elif file_type in ("pdf", "epub"):

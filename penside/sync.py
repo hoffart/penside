@@ -230,7 +230,7 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
         started = time.monotonic()
         dest = derived_root / doc.uuid
         stamp = {"last_modified": doc.last_modified, "converter": convert.CONVERTER_VERSION, "ocr": do_ocr,
-                 "languages": cfg.languages}
+                 "languages": cfg.languages, "ocr_engine": cfg.ocr_engine}
         stamp_file = dest / "stamp.json"
         if stamp_file.exists() and json.loads(stamp_file.read_text()) == stamp and (dest / "derived.json").exists():
             if log.isEnabledFor(logging.INFO):
@@ -244,7 +244,7 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
         tmp = derived_root / f".{doc.uuid}.tmp"
         shutil.rmtree(tmp, ignore_errors=True)
         d = convert.convert(raw, doc.uuid, tmp, cfg.languages, do_ocr=do_ocr,
-                            title=" / ".join(doc.folder + [doc.name]))
+                            title=" / ".join(doc.folder + [doc.name]), engine=cfg.ocr_engine)
         (tmp / "stamp.json").write_text(json.dumps(stamp))
         shutil.rmtree(dest, ignore_errors=True)
         tmp.rename(dest)

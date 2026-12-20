@@ -484,3 +484,46 @@ def test_missing_config_points_to_remarkdown_config(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "LEGACY_CONFIG_PATH", legacy)
     with pytest.raises(FileNotFoundError, match="renamed to penside"):
         config_mod.load()
+
+
+def test_config_ocr_engine(tmp_path):
+    from penside import config as config_mod
+    toml = tmp_path / "c.toml"
+    toml.write_text('folders = []\n')
+    assert config_mod.load(toml).ocr_engine == "livetext"
+    toml.write_text('folders = []\nocr_engine = "Vision"\n')
+    assert config_mod.load(toml).ocr_engine == "vision"
+    toml.write_text('folders = []\nocr_engine = "tesseract"\n')
+    with pytest.raises(ValueError, match="ocr_engine"):
+        config_mod.load(toml)
+
+
+def test_ocr_falls_back_to_vision_without_live_text(tmp_path, monkeypatch):
+    from PIL import Image, ImageDraw
+    from penside import convert
+    png = tmp_path / "p.png"
+    img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(img).line((50, 150, 350, 150), fill=0, width=4)
+    img.save(png)
+    calls = []
+
+    def fake(image, languages, engine):
+        calls.append(engine)
+        if engine == "livetext":
+            raise ImportError("no Live Text")
+        assert image.size[0] < 400  # cropped to the ink
+        return ["text"]
+    monkeypatch.setattr(convert, "recognize", fake)
+    monkeypatch.setattr(convert, "_livetext_ok", None)
+    assert convert.ocr(png, ["en-US"]) == ["text"]
+    assert convert.ocr(png, ["en-US"]) == ["text"]
+    assert calls == ["livetext", "vision", "vision"]  # Live Text is not retried on every page
+    assert convert.ocr(png, ["en-US"], engine="vision") == ["text"]
+
+
+def test_ocr_skips_blank_page(tmp_path):
+    from PIL import Image
+    from penside import convert
+    png = tmp_path / "blank.png"
+    Image.new("L", (100, 100), 255).save(png)
+    assert convert.ocr(png, []) == []
