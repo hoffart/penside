@@ -81,6 +81,13 @@ def cmd_schedule(args) -> int:
     return 0
 
 
+def cmd_mcp(args) -> int:
+    from . import mcp_server  # imported here: the MCP SDK is only needed for this command
+
+    mcp_server.run(config_mod.load().output_dir)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="remarkdown", description="Mirror reMarkable notes to the Mac (read-only).")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -95,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("action", choices=["install", "remove"])
     sc.add_argument("--interval", type=int, default=300, help="seconds between syncs (default 300)")
     sc.set_defaults(func=cmd_schedule)
+    sub.add_parser("mcp", help="run a read-only MCP server (stdio) for agents").set_defaults(func=cmd_mcp)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
     for h in logging.getLogger().handlers:
