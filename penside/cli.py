@@ -37,8 +37,10 @@ def cmd_sync(args) -> int:
     a, s = state.get("last_attempt", {}), state.get("last_success", {})
     if a.get("result") in ("ok", "partial"):
         failed = f", {s['failed']} failed" if s.get("failed") else ""
+        unchanged = " (unchanged)" if s.get("rebuilt") is False else ""
         print(f"{a['result']} via {s['host']}: {s['documents']} docs, {s['pages']} pages, "
-              f"{s['changed']} changed, {s['removed']} removed{failed}, {s['seconds']}s → {cfg.output_dir / 'notes'}")
+              f"{s['changed']} changed, {s['removed']} removed{failed}, {s['seconds']}s → "
+              f"{cfg.output_dir / 'notes'}{unchanged}")
         if a["result"] == "partial":
             print(f"partial: {a.get('message', '')}", file=sys.stderr)
         return 0

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -28,6 +30,8 @@ CACHE_MARKER = ".penside-cache"
 CACHE_MARKER_CONTENT = b"penside cache v1\n"
 RETRY_BASE = 300        # seconds before retrying a document that failed; doubles per attempt
 RETRY_MAX = 6 * 3600
+NOTES_FORMAT = 1        # bump when the layout of the notes tree changes, to force a rebuild
+CLONE_NOFOLLOW = 0x0001
 
 
 class UnsafeOutput(Exception):
@@ -204,6 +208,77 @@ def _run_locked(cfg: Config, source, do_ocr: bool) -> dict:
     return state
 
 
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text()
+    except OSError:
+        return None
+
+
+def _prune(derived_root: Path, docs) -> int:
+    """Drop cached renderings of documents no longer in scope; return how many."""
+    keep = {d.uuid for d in docs}
+    removed = 0
+    if derived_root.exists():
+        for p in derived_root.iterdir():
+            if p.name not in keep:
+                shutil.rmtree(p, ignore_errors=True)
+                removed += 1
+    return removed
+
+
+def _tree_signature(root: Path) -> str:
+    """Hash of every path, size and mtime in the mirror, to notice files edited, added or removed
+    since it was published (Finder's .DS_Store files aside)."""
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        rel = os.path.relpath(dirpath, root)
+        for name in sorted(dirnames):
+            entries.append((os.path.join(rel, name), "d"))
+        for name in sorted(filenames):
+            if name == ".DS_Store":
+                continue
+            st = os.lstat(os.path.join(dirpath, name))
+            entries.append((os.path.join(rel, name), st.st_mode, st.st_size, st.st_mtime_ns))
+    return hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+
+
+_libc = None
+
+
+def _clonefile(src: Path, dst: Path) -> None:
+    """APFS copy-on-write clone of a file or a whole directory tree (macOS clonefile(2))."""
+    global _libc
+    if _libc is None:
+        _libc = ctypes.CDLL(None, use_errno=True)
+        _libc.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+    if _libc.clonefile(os.fsencode(src), os.fsencode(dst), CLONE_NOFOLLOW) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(dst))
+
+
+def _clone_tree(src: Path, dst: Path) -> None:
+    """Copy src to dst cheaply: a clone shares the cache's blocks until either side changes,
+    so it takes no extra space and editing the mirror can't change the cache."""
+    try:
+        _clonefile(src, dst)
+    except (OSError, AttributeError):  # another volume, not APFS, not macOS
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst)
+
+
+def _set_mtimes(target: Path, last_modified: str) -> None:
+    """Give a notebook's files the time it was last changed on the tablet, so `ls -t` and
+    `find -newer` show what was written recently."""
+    if not str(last_modified).isdigit():
+        return
+    t = int(last_modified) / 1000
+    for p in sorted(target.rglob("*"), reverse=True):  # files before their directories
+        os.utime(p, (t, t), follow_symlinks=False)
+    os.utime(target, (t, t))
+
+
 def _keep_failed(dest: Path) -> None:
     """Keep the last good rendering of a document that failed; without one, leave an empty placeholder
     (no stamp.json, so it is retried)."""
@@ -301,15 +376,7 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
         changed += 1
         _log_doc(i, width, len(docs), status, doc, d, time.monotonic() - started, do_ocr)
 
-    # Build a fresh notes tree.
-    out = cfg.output_dir
-    out.mkdir(parents=True, exist_ok=True)
-    build = out / ".notes.building"
-    _check_mirror(build)
-    if build.exists():
-        shutil.rmtree(build)
-    build.mkdir()
-    (build / MARKER).write_bytes(MARKER_CONTENT)
+    # Plan the notes tree: where each document goes and what its note.md says.
     # Reserve folder paths so a document named like a sibling folder can't merge into it.
     used: set[str] = set()
     for parts in [d.folder for d in docs] + empty_folders:
@@ -318,31 +385,61 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
     index = ["# Notes index", "", scope_label(cfg), ""]
     pages_total = 0
     failures: list[str] = []
+    planned = []  # (doc, rel, note.md text, lastModified shown)
     for doc in docs:
         d = convert.Derived.load(derived_root / doc.uuid / "derived.json")
         rel = Path(*[safe_name(p) for p in doc.folder], safe_name(doc.name)) if doc.folder else Path(safe_name(doc.name))
         if str(rel).casefold() in used:
             rel = rel.with_name(f"{rel.name}--{doc.uuid[:8]}")
         used.add(str(rel).casefold())
-        target = build / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(derived_root / doc.uuid, target,
-                        ignore=shutil.ignore_patterns("stamp.json", "derived.json"))
         last_modified, warning = doc.last_modified, ""
         if doc.uuid in problems:
             last_modified, warning = _failure_warning(derived_root / doc.uuid, doc.last_modified, problems[doc.uuid])
             failures.append(f"{' / '.join(doc.folder + [doc.name])} ({problems[doc.uuid]})")
-        (target / "note.md").write_text(
-            convert.note_markdown(doc.name, doc.folder, doc.uuid, last_modified, d, warning=warning))
+        note = convert.note_markdown(doc.name, doc.folder, doc.uuid, last_modified, d, warning=warning)
+        planned.append((doc, rel, note, last_modified))
         pages_total += len(d.pages)
         link = f"{rel.as_posix()}/note.md".replace("<", "%3C").replace(">", "%3E")
         index.append(f"- [{' / '.join(doc.folder + [doc.name])}](<{link}>) — {len(d.pages)} page(s)")  # <…>: paths may contain spaces
     for folder in empty_folders:
         index.append(f"- {' / '.join(folder)} (empty folder)")
+
+    # The published tree is fully determined by the plan plus each document's rendering (its stamp).
+    fingerprint = hashlib.sha256(json.dumps([
+        NOTES_FORMAT, index,
+        [(doc.uuid, str(rel), note, _read_text(derived_root / doc.uuid / "stamp.json"))
+         for doc, rel, note, _ in planned],
+    ]).encode()).hexdigest()
+    out = cfg.output_dir
+    live = out / "notes"
+    _check_mirror(live)
+    summary = {"documents": len(docs), "pages": pages_total, "changed": changed, "failed": len(failures)}
+    published = state.get("published") or {}
+    if (published.get("fingerprint") == fingerprint and live.is_dir()
+            and published.get("tree") == _tree_signature(live)):
+        summary.update(removed=_prune(derived_root, docs), rebuilt=False)
+        return summary, failures
+
+    # Build a fresh notes tree.
+    out.mkdir(parents=True, exist_ok=True)
+    build = out / ".notes.building"
+    _check_mirror(build)
+    if build.exists():
+        shutil.rmtree(build)
+    build.mkdir()
+    (build / MARKER).write_bytes(MARKER_CONTENT)
+    for doc, rel, note, last_modified in planned:
+        target = build / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _clone_tree(derived_root / doc.uuid, target)
+        for name in ("stamp.json", "derived.json"):
+            (target / name).unlink(missing_ok=True)
+        (target / "note.md").write_text(note)
+        _set_mtimes(target, last_modified)
     (build / "INDEX.md").write_text("\n".join(index) + "\n")
 
     # Swap into place; the old tree survives until the new one is complete.
-    live, old = out / "notes", out / ".notes.old"
+    old = out / ".notes.old"
     _check_mirror(live)
     _check_mirror(old)
     _check_mirror(build)
@@ -362,13 +459,6 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
     if old.exists():
         shutil.rmtree(old)
 
-    # Drop cached renderings of documents no longer in scope.
-    keep = {d.uuid for d in docs}
-    removed = 0
-    if derived_root.exists():
-        for p in derived_root.iterdir():
-            if p.name not in keep:
-                shutil.rmtree(p, ignore_errors=True)
-                removed += 1
-    return {"documents": len(docs), "pages": pages_total, "changed": changed, "removed": removed,
-            "failed": len(failures)}, failures
+    state["published"] = {"fingerprint": fingerprint, "tree": _tree_signature(live)}
+    summary.update(removed=_prune(derived_root, docs), rebuilt=True)
+    return summary, failures

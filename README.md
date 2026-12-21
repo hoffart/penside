@@ -120,7 +120,7 @@ claude mcp add --scope user penside -- penside mcp
 ## How it works
 
 - Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of one document's files, using a regex-validated UUID. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is.
-- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering.
+- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering. The `notes/` tree is rebuilt only when a document, the folder structure or the mirror itself changed; it is built from copy-on-write clones of the cache, so it takes almost no extra disk space. Each notebook's files carry the time it was last changed on the tablet, so `ls -t` and `find -newer` show what you wrote recently.
 - Pages are rendered with [rmc](https://github.com/ricklupton/rmc) and [rmscene](https://github.com/ricklupton/rmscene) to PNG. Typed text is extracted directly. Handwriting is OCR'd locally with Apple's Live Text engine, or Apple Vision if Live Text is unavailable or `ocr_engine = "vision"` is set (`languages` in the config). Before OCR, strokes are thickened and the page is cropped to the ink; the saved PNG is not changed. Changing `ocr_engine` or `languages` re-OCRs every page on the next sync. Nothing leaves the Mac.
 
 ## Limitations

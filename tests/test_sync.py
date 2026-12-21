@@ -609,3 +609,80 @@ def test_connection_lost_mid_sync_is_offline(env):
     state = run(cfg, SshSource(["10.11.99.1"], Path("/k"), runner=dropping))
     assert state["last_attempt"]["result"] == "offline" and "connection lost" in state["last_attempt"]["message"]
     assert all_text(notes(cfg)) == before
+
+
+# --- the notes tree is only rebuilt when something changed ---
+
+def test_unchanged_sync_does_not_rebuild(env):
+    cfg, lib, ids = env
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["rebuilt"] is True
+    inode = notes(cfg).stat().st_ino
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["rebuilt"] is False and state["last_success"]["documents"] > 0
+    assert notes(cfg).stat().st_ino == inode
+
+    bump(lib, ids["Alpha"], "1800000000000")  # a real change rebuilds
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["rebuilt"] is True and notes(cfg).stat().st_ino != inode
+
+
+def test_rename_and_scope_change_rebuild(env):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    m = json.loads((lib / f"{ids['Alpha']}.metadata").read_text())
+    m["visibleName"] = "Beta plan"  # metadata only: no re-render, but a new path
+    (lib / f"{ids['Alpha']}.metadata").write_text(json.dumps(m))
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["rebuilt"] is True
+    assert (notes(cfg) / "Work" / "Projects" / "Beta plan" / "note.md").is_file()
+    cfg.folders = []
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["rebuilt"] is True and "personalcanary" in all_text(notes(cfg))
+
+
+def test_missing_mirror_is_rebuilt(env):
+    import shutil
+    cfg, lib, _ = env
+    run(cfg, LocalSource(lib))
+    shutil.rmtree(notes(cfg))
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["rebuilt"] is True and (notes(cfg) / "INDEX.md").is_file()
+
+
+def test_files_carry_tablet_mtime(env):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    alpha = notes(cfg) / "Work" / "Projects" / "Alpha plan"
+    for p in [alpha, alpha / "note.md", *alpha.rglob("*.png")]:
+        assert p.stat().st_mtime == 1700000000, p
+    assert not (alpha / "stamp.json").exists() and not (alpha / "derived.json").exists()
+
+
+def test_mirror_is_independent_of_cache(env):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    png = next((notes(cfg) / "Work" / "Projects" / "Alpha plan" / "pages").glob("*.png"))
+    cached = cfg.cache_dir / "derived" / ids["Alpha"] / "pages" / png.name
+    before = cached.read_bytes()
+    png.write_bytes(b"edited")
+    assert cached.read_bytes() == before
+
+
+def test_copy_fallback_without_clonefile(env, monkeypatch):
+    cfg, lib, _ = env
+
+    def no_clone(src, dst):
+        raise OSError(45, "Operation not supported")
+    monkeypatch.setattr(sync, "_clonefile", no_clone)
+    run(cfg, LocalSource(lib))
+    assert "alphacanary" in all_text(notes(cfg))
+    assert list(notes(cfg).rglob("*.png"))
+    assert not list(notes(cfg).rglob("stamp.json"))
+
+
+def test_finder_metadata_does_not_force_rebuild(env):
+    cfg, lib, _ = env
+    run(cfg, LocalSource(lib))
+    (notes(cfg) / "Work" / ".DS_Store").write_bytes(b"finder")
+    assert run(cfg, LocalSource(lib))["last_success"]["rebuilt"] is False
