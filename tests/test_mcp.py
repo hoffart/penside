@@ -46,7 +46,8 @@ def test_tools_are_read_only(synced):
         async with Client(build_server(synced.output_dir)) as client:
             return (await client.list_tools()).tools
     tools = {t.name: t for t in asyncio.run(go())}
-    assert set(tools) == {"sync_status", "list_notebooks", "search_notes", "read_notebook", "get_page_image"}
+    assert set(tools) == {"sync_status", "list_notebooks", "search_notes", "read_notebook", "get_page_image",
+                          "recent_notebooks"}
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 
@@ -62,10 +63,10 @@ def test_status_list_search_read_image(synced):
         "Personal/Diary", "Personal/Work/Decoy"}
 
     hits = data(call(server, "search_notes", query="ALPHACANARY budget"))
-    assert hits["more"] is False and hits["results"] == [{"notebook": "Work/Projects/Alpha plan", "page": 1, "matches": ["alphacanary budget"]}]
+    assert hits["more"] is False and hits["results"] == [{"notebook": "Work/Projects/Alpha plan", "page": 1, "matches": ["typed: alphacanary budget"]}]
     assert data(call(server, "search_notes", query="alphacanary", folder="Personal"))["results"] == []
     assert data(call(server, "search_notes", query="meeting drawing"))["results"][0] == {
-        "notebook": meeting, "page": 1, "matches": ["Drawing review"]}  # "meeting" from the title
+        "notebook": meeting, "page": 1, "matches": ["typed: Drawing review"]}  # "meeting" from the title
 
     page1 = text(call(server, "read_notebook", notebook=meeting, page=1))
     assert "# Meeting" in page1 and "Drawing review" in page1 and "## Page 2" not in page1
@@ -84,7 +85,7 @@ def test_paths_stay_inside_the_mirror(synced, bad):
 
 
 def test_search_limit(synced):
-    result = data(call(build_server(synced.output_dir), "search_notes", query="canary", limit=2))
+    result = data(call(build_server(synced.output_dir), "search_notes", query="work", limit=2))  # in many paths
     assert len(result["results"]) == 2 and result["more"] is True
 
 
@@ -103,7 +104,7 @@ def test_cli_serves_over_stdio(synced, tmp_path):
                                    env={"PENSIDE_CONFIG": str(config)})
     result = call(params, "search_notes", query="zebracanary")
     assert data(result)["results"] == [
-        {"notebook": "Work/Meeting", "page": 1, "matches": ["second meeting zebracanary"]}]
+        {"notebook": "Work/Meeting", "page": 1, "matches": ["typed: second meeting zebracanary"]}]
 
 
 def test_mcp_rejects_linked_files(synced, tmp_path):
@@ -123,3 +124,60 @@ def test_mcp_rejects_linked_files(synced, tmp_path):
     ]:
         result = call(server, tool, **args)
         assert result.is_error and "external content" not in text(result)
+
+
+def notebook_with(lib: Path, ids, name: str, pages: list[dict], lm: str = "1700000000000") -> None:
+    fixtures.Library(lib).notebook(name, ids["Work"], pages, lm=lm)
+
+
+@pytest.fixture
+def library(tmp_path):
+    """A synced library plus extra notebooks for search ranking; returns (server, cfg)."""
+    lib = tmp_path / "xochitl"
+    ids = fixtures.build(lib)
+    notebook_with(lib, ids, "Education", [{"typed": "education reform notes"}])
+    notebook_with(lib, ids, "Cats", [{"typed": "my cat sleeps"}], lm="1700000500000")
+    notebook_with(lib, ids, "Categories", [{"typed": "category theory"}], lm="1700000900000")
+    fixtures.Library(lib).pdf_doc("Paper", ids["Work"], [["cat genetics overview"]], [(0, {})])
+    cfg = Config(folders=[], output_dir=tmp_path / "out", cache_dir=tmp_path / "cache")
+    assert sync.run(cfg, LocalSource(lib), do_ocr=False)["last_attempt"]["result"] == "ok"
+    return build_server(cfg.output_dir), lib, ids, cfg
+
+
+def test_search_matches_word_starts_and_ranks(library):
+    server = library[0]
+    results = data(call(server, "search_notes", query="cat"))["results"]
+    books = [r["notebook"] for r in results]
+    assert "Work/Education" not in books                      # "cat" inside "education" is not a match
+    assert books[:3] == ["Work/Cats", "Work/Categories", "Work/Paper"]  # whole word, word start, then PDF text
+    assert results[0]["matches"] == ["typed: my cat sleeps"]
+    assert results[2]["matches"] == ["pdf: cat genetics overview"]
+
+
+def test_search_without_pdf_text(library):
+    server = library[0]
+    books = [r["notebook"] for r in data(call(server, "search_notes", query="genetics", include_pdf_text=False))["results"]]
+    assert books == []
+    assert [r["notebook"] for r in data(call(server, "search_notes", query="genetics"))["results"]] == ["Work/Paper"]
+
+
+def test_search_ignores_page_layout(library):
+    server = library[0]
+    # every page has an image link and a "## Page" heading; neither is content
+    assert data(call(server, "search_notes", query="pages"))["results"] == []
+    assert data(call(server, "search_notes", query="original"))["results"] == []
+
+
+def test_recent_notebooks(library):
+    import time
+    server, lib, ids, cfg = library
+    now = str(int(time.time() * 1000))
+    notebook_with(lib, ids, "Today", [{"typed": "fresh"}], lm=now)
+    assert sync.run(cfg, LocalSource(lib), do_ocr=False)["last_attempt"]["result"] == "ok"
+    recent = data(call(server, "recent_notebooks", days=7))
+    assert [b["notebook"] for b in recent["notebooks"]] == ["Work/Today"] and recent["more"] is False
+    everything = data(call(server, "recent_notebooks", days=100000, limit=3))
+    assert len(everything["notebooks"]) == 3 and everything["more"] is True
+    assert everything["notebooks"][0]["notebook"] == "Work/Today"
+    assert everything["notebooks"][1]["notebook"] == "Work/Categories"  # then by last change
+    assert data(call(server, "recent_notebooks", days=100000, folder="Personal"))["notebooks"][0]["folder"] == "Personal"

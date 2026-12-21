@@ -92,7 +92,8 @@ My reMarkable notes are in ~/Penside/notes/ (read-only mirror; start with INDEX.
 | --- | --- |
 | `sync_status` | When the notes were last synced, and whether the last attempt worked. |
 | `list_notebooks` | Notebooks with title, folder, type, page count and last change; optionally one folder. |
-| `search_notes` | Pages that contain all given words (typed text, handwriting OCR, titles). Keyword search, not semantic. |
+| `search_notes` | Pages that contain all given words (typed text, handwriting OCR, PDF text, notebook paths), matched at word starts and ranked: your own writing before PDF text, whole words before word beginnings, newest first. Each match says where it came from. Keyword search, not semantic. |
+| `recent_notebooks` | Notebooks changed on the tablet in the last N days, newest first. |
 | `read_notebook` | A notebook's `note.md`, or one page of it. |
 | `get_page_image` | A page as PNG, to check OCR against the handwriting. |
 
