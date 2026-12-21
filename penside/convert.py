@@ -14,7 +14,10 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-CONVERTER_VERSION = 5  # bump to force re-render of all cached documents
+CONVERTER_VERSION = 6  # bump to force re-render of all cached documents
+# Renderings by an older converter that are still valid, by version: v5 OCR'd typed text along with
+# the handwriting, so only its documents without typed text are kept.
+STILL_VALID = {5: lambda d: not any(p.typed for p in d.pages)}
 RENDER_SCALE = 226 / 72  # rmc emits points; scale back to the tablet's native pixels
 
 
@@ -177,8 +180,9 @@ def where(e: BaseException) -> str:
     return f"{Path(tb[-1].filename).name}:{tb[-1].lineno} in {tb[-1].name}" if tb else "?"
 
 
-def render_page(rm_path: Path, png_path: Path) -> list[str]:
-    """Render a .rm page (v6, or legacy v3/v5) to PNG; return its typed text lines."""
+def render_page(rm_path: Path, png_path: Path, ink_path: Path | None = None) -> list[str]:
+    """Render a .rm page (v6, or legacy v3/v5) to PNG; return its typed text lines.
+    With ink_path, a page with typed text is also rendered there without it, for OCR."""
     data = rm_path.read_bytes()
     if data.startswith(LINES_HEADER) and not data[len(LINES_HEADER):43].strip().startswith(b"6"):
         render_page_v5(data, png_path)  # firmware 2.x pages: ink only, no typed text
@@ -189,11 +193,13 @@ def render_page(rm_path: Path, png_path: Path) -> list[str]:
     from rmscene import read_tree
 
     tree = read_tree(io.BytesIO(data))
-    svg = io.StringIO()
-    tree_to_svg(tree, svg)
-    cairosvg.svg2png(bytestring=svg.getvalue().encode(), write_to=str(png_path),
-                     scale=RENDER_SCALE, background_color="white", unsafe=False)
-    return typed_text(tree)
+    typed = typed_text(tree)
+    for path, include_text in [(png_path, True)] + ([(ink_path, False)] if ink_path and typed else []):
+        svg = io.StringIO()
+        tree_to_svg(tree, svg, include_text=include_text)
+        cairosvg.svg2png(bytestring=svg.getvalue().encode(), write_to=str(path),
+                         scale=RENDER_SCALE, background_color="white", unsafe=False)
+    return typed
 
 
 OCR_ENGINES = ("livetext", "vision")
@@ -271,10 +277,11 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
         rm = raw / uuid / f"{pid}.rm"
         if rm.exists():
             img = f"pages/{n:04d}.png"
+            ink = out / "pages" / f".{n:04d}-ink.png"  # handwriting only, for OCR; deleted below
             label = f"{title or uuid} [{uuid[:8]}], page {n}"
             with capture_library_warnings() as warned:
                 try:
-                    page.typed = render_page(rm, out / img)
+                    page.typed = render_page(rm, out / img, ink if do_ocr else None)
                     page.image, page.status = img, "rendered"
                 except Exception as e:  # unsupported/older format, renderer bug, ...
                     log.warning("%s: render failed: %s: %s (at %s)", label, type(e).__name__, e, where(e))
@@ -285,10 +292,13 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
                 log.warning("%s: %s", label, w)
             if page.image and do_ocr:
                 try:
+                    # OCR the handwriting-only image if there is one: typed text is already exact
                     typed = {t.lstrip("-*[]x ").strip().casefold() for t in page.typed}
-                    page.ocr = [t for t in ocr(out / page.image, languages, engine) if t.casefold() not in typed]
+                    source = ink if ink.exists() else out / page.image
+                    page.ocr = [t for t in ocr(source, languages, engine) if t.casefold() not in typed]
                 except Exception as e:
                     page.note = f"OCR failed ({type(e).__name__})"
+            ink.unlink(missing_ok=True)
         elif file_type in ("pdf", "epub"):
             page.status, page.note = "original", "no annotations; see original file"
         pages.append(page)

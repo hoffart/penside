@@ -710,3 +710,75 @@ def test_fetch_skips_thumbnails_and_caches(env, tmp_path):
     local = tmp_path / "local"
     LocalSource(lib).fetch_doc(u, local)
     assert sorted(p.name for p in local.iterdir()) == [u, f"{u}.content", f"{u}.pdf"]
+
+
+# --- OCR sees only handwriting; typed text comes from the file ---
+
+def test_ink_image_leaves_out_typed_text(tmp_path):
+    from penside import convert
+    typed_only, mixed, ink_only = tmp_path / "t.rm", tmp_path / "m.rm", tmp_path / "i.rm"
+    fixtures.write_rm(typed_only, typed="Typed agenda for the quarterly review")
+    fixtures.write_rm(mixed, typed="Typed agenda", ink="Ask Nina")
+    fixtures.write_rm(ink_only, ink="Ask Nina")
+
+    assert convert.render_page(typed_only, tmp_path / "t.png", tmp_path / "t-ink.png")
+    assert convert.prepare_for_ocr(tmp_path / "t.png") is not None       # page image shows the text
+    assert convert.prepare_for_ocr(tmp_path / "t-ink.png") is None       # ink image doesn't
+
+    convert.render_page(mixed, tmp_path / "m.png", tmp_path / "m-ink.png")
+    convert.render_page(ink_only, tmp_path / "i.png")
+    from PIL import Image, ImageChops
+    # same handwriting, same place, nothing else
+    assert ImageChops.difference(Image.open(tmp_path / "m-ink.png").convert("L"),
+                                 Image.open(tmp_path / "i.png").convert("L")).getbbox() is None
+
+    convert.render_page(ink_only, tmp_path / "i2.png", tmp_path / "i2-ink.png")
+    assert not (tmp_path / "i2-ink.png").exists()  # no typed text: the page image is used for OCR
+
+
+def test_ocr_runs_on_ink_image(env, monkeypatch):
+    from penside import convert
+    cfg, lib, ids = env
+    seen = []
+
+    def fake_ocr(path, languages, engine="livetext"):
+        seen.append((path.name, path.exists()))
+        return ["Drawing review"] if path.name == "0001.png" else []
+    monkeypatch.setattr(convert, "ocr", fake_ocr)
+    run(cfg, LocalSource(lib), ocr=True)
+    assert (".0001-ink.png", True) in seen   # Meeting page 1 has typed text
+    assert ("0002.png", True) in seen        # page 2 is ink only
+    assert not list(cfg.cache_dir.rglob(".*-ink.png")) and not list(notes(cfg).rglob(".*-ink.png"))
+
+
+def test_older_renderings_kept_when_still_valid(env, monkeypatch):
+    from penside import convert
+    cfg, lib, ids = env
+    monkeypatch.setattr(convert, "CONVERTER_VERSION", 5)
+    run(cfg, LocalSource(lib))
+    monkeypatch.setattr(convert, "CONVERTER_VERSION", 6)
+    src = LocalSource(lib)
+    run(cfg, src)
+    # documents with typed text are redone; ink-only ones (the PDF's annotation) are kept
+    assert ids["Meeting"] in src.fetched and ids["Spec"] not in src.fetched
+    stamp = json.loads((cfg.cache_dir / "derived" / ids["Spec"] / "stamp.json").read_text())
+    assert stamp["converter"] == 6
+    src = LocalSource(lib)
+    run(cfg, src)
+    assert src.fetched == []
+
+
+@pytest.mark.skipif(not MAC, reason="Apple Vision only on macOS")
+@pytest.mark.parametrize("typed", [
+    "Q3 budget: 12,500 EUR (approx.) - see O'Neil's mail",  # OCR drops the apostrophe: no exact match
+    "Ideas for the offsite in Lisbon, including a long sentence that runs well past the width "
+    "of the page so that it has to wrap onto another line",  # wrapped: OCR returns part of it
+])
+def test_typed_text_not_repeated_by_ocr(env, typed):
+    cfg, lib, ids = env
+    fixtures.Library(lib).notebook("Mixed", ids["Work"], [{"typed": typed, "ink": "Ask Nina"}])
+    run(cfg, LocalSource(lib), ocr=True)
+    md = (notes(cfg) / "Work" / "Mixed" / "note.md").read_text()
+    ocr = md.split("Handwriting (OCR")[1]
+    assert "Nina" in ocr
+    assert typed.split()[1].casefold() not in ocr.casefold()  # "budget" / "for"

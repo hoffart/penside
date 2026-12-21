@@ -279,6 +279,24 @@ def _set_mtimes(target: Path, last_modified: str) -> None:
     os.utime(target, (t, t))
 
 
+def _stamp_current(stamp_file: Path, stamp: dict, derived: Path) -> bool:
+    """Whether a cached rendering matches the wanted stamp, or is from an older converter whose
+    output is still valid for this document (then its stamp is updated, so this is checked once)."""
+    try:
+        old = json.loads(stamp_file.read_text())
+    except (OSError, ValueError):
+        return False
+    if old == stamp:
+        return True
+    valid = convert.STILL_VALID.get(old.get("converter"))
+    if valid is None or {**old, "converter": stamp["converter"]} != stamp:
+        return False
+    if not valid(convert.Derived.load(derived)):
+        return False
+    stamp_file.write_text(json.dumps(stamp))
+    return True
+
+
 def _keep_failed(dest: Path) -> None:
     """Keep the last good rendering of a document that failed; without one, leave an empty placeholder
     (no stamp.json, so it is retried)."""
@@ -330,7 +348,7 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
         stamp = {"last_modified": doc.last_modified, "converter": convert.CONVERTER_VERSION, "ocr": do_ocr,
                  "languages": cfg.languages, "ocr_engine": cfg.ocr_engine}
         stamp_file = dest / "stamp.json"
-        if stamp_file.exists() and json.loads(stamp_file.read_text()) == stamp and (dest / "derived.json").exists():
+        if (dest / "derived.json").exists() and _stamp_current(stamp_file, stamp, dest / "derived.json"):
             failed.pop(doc.uuid, None)
             if log.isEnabledFor(logging.INFO):
                 _log_doc(i, width, len(docs), "cached", doc, convert.Derived.load(dest / "derived.json"), None, do_ocr)

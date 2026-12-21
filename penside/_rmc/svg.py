@@ -73,8 +73,8 @@ def read_template_svg(template_path: Path) -> str:
     return "\n".join(lines[2:-2])
 
 
-def tree_to_svg(tree: SceneTree, output, include_template: Path | None = None):
-    """Convert Blocks to SVG."""
+def tree_to_svg(tree: SceneTree, output, include_template: Path | None = None, include_text: bool = True):
+    """Convert Blocks to SVG. penside: include_text=False draws only the strokes, at the same positions."""
 
     # find the anchor pos for further use
     anchor_pos = build_anchor_pos(tree.root_text)
@@ -99,7 +99,7 @@ def tree_to_svg(tree: SceneTree, output, include_template: Path | None = None):
 
     output.write(f'\t<g id="p1" style="display:inline">\n')
 
-    if tree.root_text is not None:
+    if tree.root_text is not None and include_text:
         draw_text(tree.root_text, output)
 
     draw_group(tree.root, output, anchor_pos)
