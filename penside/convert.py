@@ -322,7 +322,8 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
     return d
 
 
-def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, d: Derived) -> str:
+def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, d: Derived,
+                  warning: str = "") -> str:
     def esc(s: str) -> str:  # keep note content from turning into headings/links
         return s.replace("\n", " ")
 
@@ -333,6 +334,8 @@ def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, 
              f"- Tablet lastModified: {last_modified}"]
     if d.original:
         lines.append(f"- Original file: [{d.original}]({d.original})")
+    if warning:
+        lines += ["", f"> ⚠️ {esc(warning)}"]
     if d.error:
         lines += ["", f"> ⚠️ {d.error}"]
     for p in d.pages:

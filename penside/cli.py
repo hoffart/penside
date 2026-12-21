@@ -35,9 +35,12 @@ def cmd_sync(args) -> int:
     source = LocalSource(Path(args.from_dir)) if args.from_dir else SshSource(cfg.hosts, cfg.identity_file)
     state = sync.run(cfg, source, do_ocr=not args.no_ocr)
     a, s = state.get("last_attempt", {}), state.get("last_success", {})
-    if a.get("result") == "ok":
-        print(f"ok via {s['host']}: {s['documents']} docs, {s['pages']} pages, "
-              f"{s['changed']} changed, {s['removed']} removed, {s['seconds']}s → {cfg.output_dir / 'notes'}")
+    if a.get("result") in ("ok", "partial"):
+        failed = f", {s['failed']} failed" if s.get("failed") else ""
+        print(f"{a['result']} via {s['host']}: {s['documents']} docs, {s['pages']} pages, "
+              f"{s['changed']} changed, {s['removed']} removed{failed}, {s['seconds']}s → {cfg.output_dir / 'notes'}")
+        if a["result"] == "partial":
+            print(f"partial: {a.get('message', '')}", file=sys.stderr)
         return 0
     print(f"{a.get('result')}: {a.get('message', '')}", file=sys.stderr)
     return 0 if a.get("result") == "offline" else 1

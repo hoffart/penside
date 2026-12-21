@@ -119,6 +119,9 @@ class SshSource:
             code, out, err = self._run(self.ssh_args(self.host, command), timeout)
         except subprocess.TimeoutExpired as e:
             raise DeviceError("transfer timed out") from e
+        if code == 255:  # ssh's own error (connection dropped); auth was checked in connect()
+            msg = err.decode(errors="replace").strip().splitlines()[-1:] or ["exit 255"]
+            raise Offline(f"{self.host}: connection lost: {msg[0][:200]}")
         if code != 0:
             raise DeviceError(f"remote command failed (exit {code}): {err.decode(errors='replace').strip()[:200]}")
         return out

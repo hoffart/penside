@@ -26,6 +26,8 @@ MARKER_CONTENT = b"penside notes v1\n"
 STATUS_HEADER = b"# penside sync status\n"
 CACHE_MARKER = ".penside-cache"
 CACHE_MARKER_CONTENT = b"penside cache v1\n"
+RETRY_BASE = 300        # seconds before retrying a document that failed; doubles per attempt
+RETRY_MAX = 6 * 3600
 
 
 class UnsafeOutput(Exception):
@@ -179,8 +181,12 @@ def _run_locked(cfg: Config, source, do_ocr: bool) -> dict:
         _check_status(cfg.output_dir / "STATUS.md")
         for name in ("notes", ".notes.building", ".notes.old"):
             _check_mirror(cfg.output_dir / name)
-        summary = _sync(cfg, source, do_ocr)
+        summary, failures = _sync(cfg, source, do_ocr, state)
         attempt.update(result="ok", host=source.host)
+        if failures:
+            more = f"; and {len(failures) - 3} more" if len(failures) > 3 else ""
+            attempt.update(result="partial", message=f"{len(failures)} document(s) not updated: "
+                           + "; ".join(failures[:3]) + more)
         state["last_success"] = {"time": attempt["time"], "host": source.host, **summary,
                                  "seconds": round(time.monotonic() - started, 1)}
     except UnsafeOutput as e:
@@ -198,7 +204,30 @@ def _run_locked(cfg: Config, source, do_ocr: bool) -> dict:
     return state
 
 
-def _sync(cfg: Config, source, do_ocr: bool) -> dict:
+def _keep_failed(dest: Path) -> None:
+    """Keep the last good rendering of a document that failed; without one, leave an empty placeholder
+    (no stamp.json, so it is retried)."""
+    if not (dest / "derived.json").exists():
+        dest.mkdir(parents=True, exist_ok=True)
+        convert.Derived("unknown", None, []).save(dest / "derived.json")
+
+
+def _local_time(epoch_seconds: float) -> str:
+    return datetime.fromtimestamp(epoch_seconds).astimezone().isoformat(timespec="seconds")
+
+
+def _failure_warning(dest: Path, last_modified: str, error: str) -> tuple[str, str]:
+    """(lastModified to show, warning) for a document that could not be updated this sync."""
+    try:
+        old = json.loads((dest / "stamp.json").read_text())["last_modified"]
+    except (OSError, ValueError, KeyError):
+        return last_modified, f"Could not fetch this document from the tablet ({error}). It will be retried on a later sync."
+    when = _local_time(int(old) / 1000) if str(old).isdigit() else old
+    return old, (f"Could not update this document from the tablet ({error}). "
+                 f"Showing the version from {when}; it may be out of date.")
+
+
+def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[str]]:
     source.connect()
     scratch = cfg.cache_dir / "metadata-scratch"
     try:
@@ -213,6 +242,10 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
 
     derived_root = cfg.cache_dir / "derived"
     raw_root = cfg.cache_dir / "raw"
+    failed = state.setdefault("failed", {})
+    for uuid in [u for u in failed if u not in {d.uuid for d in docs}]:
+        del failed[uuid]
+    problems: dict[str, str] = {}  # uuid -> error, for documents not updated this sync
     changed = 0
     width = len(str(len(docs)))
     for i, doc in enumerate(docs, start=1):
@@ -223,22 +256,49 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
                  "languages": cfg.languages, "ocr_engine": cfg.ocr_engine}
         stamp_file = dest / "stamp.json"
         if stamp_file.exists() and json.loads(stamp_file.read_text()) == stamp and (dest / "derived.json").exists():
+            failed.pop(doc.uuid, None)
             if log.isEnabledFor(logging.INFO):
                 _log_doc(i, width, len(docs), "cached", doc, convert.Derived.load(dest / "derived.json"), None, do_ocr)
             continue
+        label = " / ".join(doc.folder + [doc.name])
+        entry = failed.get(doc.uuid)
+        if entry and entry.get("last_modified") != doc.last_modified:
+            del failed[doc.uuid]  # changed on the tablet since: start over
+            entry = None
+        if entry and time.time() < entry.get("next_try", 0):
+            _keep_failed(dest)
+            problems[doc.uuid] = entry["error"]
+            log.warning("%s [%s]: not updated, retrying after %s: %s", label, doc.uuid[:8],
+                        _local_time(entry["next_try"]), entry["error"])
+            continue
         status = "updated" if dest.exists() else "new"
-        changed += 1
         raw = raw_root / doc.uuid
-        shutil.rmtree(raw, ignore_errors=True)
-        source.fetch_doc(doc.uuid, raw)
         tmp = derived_root / f".{doc.uuid}.tmp"
-        shutil.rmtree(tmp, ignore_errors=True)
-        d = convert.convert(raw, doc.uuid, tmp, cfg.languages, do_ocr=do_ocr,
-                            title=" / ".join(doc.folder + [doc.name]), engine=cfg.ocr_engine)
-        (tmp / "stamp.json").write_text(json.dumps(stamp))
-        shutil.rmtree(dest, ignore_errors=True)
-        tmp.rename(dest)
-        shutil.rmtree(raw, ignore_errors=True)  # no native copies kept
+        try:
+            shutil.rmtree(raw, ignore_errors=True)
+            source.fetch_doc(doc.uuid, raw)
+            shutil.rmtree(tmp, ignore_errors=True)
+            d = convert.convert(raw, doc.uuid, tmp, cfg.languages, do_ocr=do_ocr, title=label, engine=cfg.ocr_engine)
+            (tmp / "stamp.json").write_text(json.dumps(stamp))
+            shutil.rmtree(dest, ignore_errors=True)
+            tmp.rename(dest)
+        except Offline:
+            raise
+        except Exception as e:  # one bad document must not block the rest of the mirror
+            shutil.rmtree(tmp, ignore_errors=True)
+            error = f"{type(e).__name__}: {e}"[:200]
+            attempts = (entry or {}).get("attempts", 0) + 1
+            failed[doc.uuid] = {"last_modified": doc.last_modified, "attempts": attempts, "error": error,
+                                "next_try": time.time() + min(RETRY_BASE * 2 ** (attempts - 1), RETRY_MAX)}
+            _keep_failed(dest)
+            problems[doc.uuid] = error
+            log.warning("%s [%s]: could not update (attempt %d, at %s): %s",
+                        label, doc.uuid[:8], attempts, convert.where(e), error)
+            continue
+        finally:
+            shutil.rmtree(raw, ignore_errors=True)  # no native copies kept
+        failed.pop(doc.uuid, None)
+        changed += 1
         _log_doc(i, width, len(docs), status, doc, d, time.monotonic() - started, do_ocr)
 
     # Build a fresh notes tree.
@@ -257,6 +317,7 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
             used.add(str(Path(*[safe_name(p) for p in parts[:i]])).casefold())
     index = ["# Notes index", "", scope_label(cfg), ""]
     pages_total = 0
+    failures: list[str] = []
     for doc in docs:
         d = convert.Derived.load(derived_root / doc.uuid / "derived.json")
         rel = Path(*[safe_name(p) for p in doc.folder], safe_name(doc.name)) if doc.folder else Path(safe_name(doc.name))
@@ -267,7 +328,12 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(derived_root / doc.uuid, target,
                         ignore=shutil.ignore_patterns("stamp.json", "derived.json"))
-        (target / "note.md").write_text(convert.note_markdown(doc.name, doc.folder, doc.uuid, doc.last_modified, d))
+        last_modified, warning = doc.last_modified, ""
+        if doc.uuid in problems:
+            last_modified, warning = _failure_warning(derived_root / doc.uuid, doc.last_modified, problems[doc.uuid])
+            failures.append(f"{' / '.join(doc.folder + [doc.name])} ({problems[doc.uuid]})")
+        (target / "note.md").write_text(
+            convert.note_markdown(doc.name, doc.folder, doc.uuid, last_modified, d, warning=warning))
         pages_total += len(d.pages)
         link = f"{rel.as_posix()}/note.md".replace("<", "%3C").replace(">", "%3E")
         index.append(f"- [{' / '.join(doc.folder + [doc.name])}](<{link}>) — {len(d.pages)} page(s)")  # <…>: paths may contain spaces
@@ -304,4 +370,5 @@ def _sync(cfg: Config, source, do_ocr: bool) -> dict:
             if p.name not in keep:
                 shutil.rmtree(p, ignore_errors=True)
                 removed += 1
-    return {"documents": len(docs), "pages": pages_total, "changed": changed, "removed": removed}
+    return {"documents": len(docs), "pages": pages_total, "changed": changed, "removed": removed,
+            "failed": len(failures)}, failures

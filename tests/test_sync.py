@@ -495,3 +495,117 @@ def test_ocr_skips_blank_page(tmp_path):
     png = tmp_path / "blank.png"
     Image.new("L", (100, 100), 255).save(png)
     assert convert.ocr(png, []) == []
+
+
+# --- one failing document must not block the mirror ---
+
+class FailingSource(LocalSource):
+    def __init__(self, root: Path, failing=()):
+        super().__init__(root)
+        self.failing = set(failing)
+
+    def fetch_doc(self, uuid: str, dest: Path) -> None:
+        if uuid in self.failing:
+            self.fetched.append(uuid)
+            raise DeviceError("transfer timed out")
+        super().fetch_doc(uuid, dest)
+
+
+def alpha_md(cfg) -> str:
+    return (notes(cfg) / "Work" / "Projects" / "Alpha plan" / "note.md").read_text()
+
+
+def bump(lib: Path, uuid: str, last_modified: str) -> None:
+    m = json.loads((lib / f"{uuid}.metadata").read_text())
+    m["lastModified"] = last_modified
+    (lib / f"{uuid}.metadata").write_text(json.dumps(m))
+
+
+def test_failing_document_publishes_the_rest(env):
+    cfg, lib, ids = env
+    state = run(cfg, FailingSource(lib, [ids["Alpha"]]))
+    a = state["last_attempt"]
+    assert a["result"] == "partial" and "Alpha plan" in a["message"] and "transfer timed out" in a["message"]
+    assert state["last_success"]["failed"] == 1
+    text = all_text(notes(cfg))
+    assert "Drawing review" in text and "alphacanary" not in text
+    assert "Alpha plan" in (notes(cfg) / "INDEX.md").read_text()
+    assert "Could not fetch this document" in alpha_md(cfg)
+    assert ids["Alpha"] in state["failed"]
+    assert "partial" in (cfg.output_dir / "STATUS.md").read_text()
+
+
+def test_failing_update_keeps_last_good_version(env):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    old = json.loads((lib / f"{ids['Alpha']}.metadata").read_text())["lastModified"]
+    bump(lib, ids["Alpha"], "1800000000000")
+    state = run(cfg, FailingSource(lib, [ids["Alpha"]]))
+    assert state["last_attempt"]["result"] == "partial"
+    md = alpha_md(cfg)
+    assert "alphacanary" in md and "Could not update this document" in md and "may be out of date" in md
+    assert f"Tablet lastModified: {old}" in md
+
+
+def test_failed_document_retried_with_backoff(env):
+    cfg, lib, ids = env
+    run(cfg, FailingSource(lib, [ids["Alpha"]]))
+    src = FailingSource(lib, [ids["Alpha"]])
+    state = run(cfg, src)
+    assert src.fetched == [] and state["last_attempt"]["result"] == "partial"  # still backing off
+    assert state["failed"][ids["Alpha"]]["attempts"] == 1
+
+    state["failed"][ids["Alpha"]]["next_try"] = 0
+    sync.save_state(cfg, state, write_status=False)
+    src = FailingSource(lib, [ids["Alpha"]])
+    state = run(cfg, src)
+    assert src.fetched == [ids["Alpha"]] and state["failed"][ids["Alpha"]]["attempts"] == 2
+
+    state["failed"][ids["Alpha"]]["next_try"] = 0
+    sync.save_state(cfg, state, write_status=False)
+    src = LocalSource(lib)
+    state = run(cfg, src)
+    assert src.fetched == [ids["Alpha"]]
+    assert state["last_attempt"]["result"] == "ok" and state["failed"] == {}
+    assert "alphacanary" in alpha_md(cfg) and "Could not" not in alpha_md(cfg)
+
+
+def test_changed_document_is_retried_at_once(env):
+    cfg, lib, ids = env
+    run(cfg, FailingSource(lib, [ids["Alpha"]]))
+    bump(lib, ids["Alpha"], "1800000000000")
+    src = LocalSource(lib)
+    state = run(cfg, src)
+    assert src.fetched == [ids["Alpha"]] and state["last_attempt"]["result"] == "ok"
+
+
+def test_converter_crash_publishes_the_rest(env, monkeypatch):
+    from penside import convert
+    cfg, lib, ids = env
+    real = convert.convert
+
+    def crash(raw, uuid, *args, **kwargs):
+        if uuid == ids["Alpha"]:
+            raise OSError("disk full")
+        return real(raw, uuid, *args, **kwargs)
+    monkeypatch.setattr(convert, "convert", crash)
+    state = run(cfg, LocalSource(lib))
+    assert state["last_attempt"]["result"] == "partial" and "disk full" in state["last_attempt"]["message"]
+    assert "Drawing review" in all_text(notes(cfg))
+    assert not (cfg.cache_dir / "derived" / f".{ids['Alpha']}.tmp").exists()
+
+
+def test_connection_lost_mid_sync_is_offline(env):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    before = all_text(notes(cfg))
+    bump(lib, ids["Alpha"], "1800000000000")
+    fake = FakeSsh(lib)
+
+    def dropping(args, timeout):
+        if args[-1] == doc_command(ids["Alpha"]):
+            return 255, b"", b"client_loop: send disconnect: Broken pipe"
+        return fake(args, timeout)
+    state = run(cfg, SshSource(["10.11.99.1"], Path("/k"), runner=dropping))
+    assert state["last_attempt"]["result"] == "offline" and "connection lost" in state["last_attempt"]["message"]
+    assert all_text(notes(cfg)) == before

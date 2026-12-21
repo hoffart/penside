@@ -53,7 +53,7 @@ Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is alw
 
 | Command | What it does |
 | --- | --- |
-| `penside sync [-v] [--no-ocr]` | Sync once. `-v` prints one line per document (new / updated / cached, pages, render errors, OCR status with characters extracted, time). Tries USB, then Wi‑Fi. If neither is reachable, it records "offline" and exits 0. |
+| `penside sync [-v] [--no-ocr]` | Sync once. `-v` prints one line per document (new / updated / cached, pages, render errors, OCR status with characters extracted, time). Tries USB, then Wi‑Fi. If neither is reachable, it records "offline" and exits 0. If some documents could not be fetched or converted, the rest is still published and the result is "partial" (exit 0). |
 | `penside ocr-test <page.png>...` | Prints the text each OCR engine (Live Text, Vision) finds on the given page PNGs, with and without preprocessing, to see which works best for your handwriting. |
 | `penside status` | Shows `~/Penside/STATUS.md`. |
 | `penside schedule install/remove` | Installs or removes the launchd job (log: `~/Library/Logs/penside.log`). |
@@ -68,7 +68,7 @@ Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is alw
 ~/Penside/notes/<tablet path>/<Title>/original.pdf
 ```
 
-Duplicate titles, and documents named like a folder next to them, get a `--<id8>` suffix. Deleted, trashed, moved-out and renamed notes disappear on the next successful sync. If a sync fails (offline, auth error, a selected folder not found or ambiguous), the previous notes stay untouched and `STATUS.md` says what went wrong.
+Duplicate titles, and documents named like a folder next to them, get a `--<id8>` suffix. Deleted, trashed, moved-out and renamed notes disappear on the next successful sync. If a sync fails (offline, auth error, a selected folder not found or ambiguous), the previous notes stay untouched and `STATUS.md` says what went wrong. If only some documents fail (a transfer timeout on a large PDF, say), the rest is published: a failed document keeps its last good version, marked in its `note.md` as possibly out of date, or appears as an empty placeholder if it was never synced. It is retried with backoff (5 minutes, doubling up to 6 hours, or at once when it changes on the tablet), and `STATUS.md` lists it.
 
 ## Instructions for agents
 
