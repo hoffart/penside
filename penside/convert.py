@@ -14,10 +14,14 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-CONVERTER_VERSION = 6  # bump to force re-render of all cached documents
-# Renderings by an older converter that are still valid, by version: v5 OCR'd typed text along with
-# the handwriting, so only its documents without typed text are kept.
-STILL_VALID = {5: lambda d: not any(p.typed for p in d.pages)}
+CONVERTER_VERSION = 7  # bump to force re-render of all cached documents
+# Renderings by an older converter that are still valid, by version. v5 OCR'd typed text along with
+# the handwriting; v5 and v6 drew PDF annotations without the page and left out PDF text. Notebooks
+# without typed text came out the same, so those are kept.
+STILL_VALID = {
+    5: lambda d: d.file_type == "notebook" and not any(p.typed for p in d.pages),
+    6: lambda d: d.file_type == "notebook",
+}
 RENDER_SCALE = 226 / 72  # rmc emits points; scale back to the tablet's native pixels
 
 
@@ -31,6 +35,9 @@ class Page:
     ocr: list[str] = field(default_factory=list)
     note: str = ""
     warnings: list[str] = field(default_factory=list)  # reader/renderer warnings: page may be incomplete
+    pdf_page: int | None = None   # page of the original PDF shown on this page (1-based)
+    inserted: bool = False        # a page added on the tablet to a PDF/EPUB: not in the original
+    pdf_text: list[str] = field(default_factory=list)  # text of that PDF page
 
 
 @dataclass
@@ -50,8 +57,9 @@ class Derived:
         return cls(**d)
 
 
-def page_ids(content: dict) -> list[str]:
-    """Visible pages in device order (firmware 3.x cPages, or legacy pages list)."""
+def page_entries(content: dict) -> list[tuple[str, int | None]]:
+    """Visible pages in device order, each with the 0-based page of the original PDF it shows
+    (None for pages added on the tablet). Firmware 3.x cPages, or the legacy pages list."""
     cpages = content.get("cPages")
     if isinstance(cpages, dict) and isinstance(cpages.get("pages"), list):
         pages = [
@@ -59,8 +67,21 @@ def page_ids(content: dict) -> list[str]:
             if isinstance(p, dict) and p.get("id") and not (p.get("deleted") or {}).get("value")
         ]
         pages.sort(key=lambda p: str((p.get("idx") or {}).get("value", "")))
-        return [p["id"] for p in pages]
-    return [p for p in content.get("pages") or [] if isinstance(p, str)]
+        if not any("redir" in p for p in pages):  # no page map at all: pages follow the original
+            return [(p["id"], i) for i, p in enumerate(pages)]
+        redirs = [(p.get("redir") or {}).get("value") for p in pages]
+        return [(p["id"], r if isinstance(r, int) and r >= 0 else None) for p, r in zip(pages, redirs)]
+    ids = content.get("pages") or []
+    redir = content.get("redirectionPageMap")
+    if not isinstance(redir, list) or len(redir) != len(ids):
+        redir = list(range(len(ids)))  # empty or missing map: pages follow the original
+    return [(pid, r if isinstance(r, int) and r >= 0 else None)
+            for pid, r in zip(ids, redir) if isinstance(pid, str)]
+
+
+def page_ids(content: dict) -> list[str]:
+    """Visible pages in device order."""
+    return [pid for pid, _ in page_entries(content)]
 
 
 def typed_text(tree) -> list[str]:
@@ -180,11 +201,110 @@ def where(e: BaseException) -> str:
     return f"{Path(tb[-1].filename).name}:{tb[-1].lineno} in {tb[-1].name}" if tb else "?"
 
 
+def is_legacy(data: bytes) -> bool:
+    """A v3/v5 page from firmware 2.x (not yet edited on 3.x)."""
+    return data.startswith(LINES_HEADER) and not data[len(LINES_HEADER):43].strip().startswith(b"6")
+
+
+class Pdf:
+    """An original PDF (for an EPUB, the PDF the tablet made from it), read with Apple's PDFKit."""
+
+    def __init__(self, path: Path):
+        import Quartz
+        from Foundation import NSURL
+
+        self.doc = Quartz.PDFDocument.alloc().initWithURL_(NSURL.fileURLWithPath_(str(path)))
+        if self.doc is None:
+            raise ValueError("not a readable PDF")
+        self.page_count = self.doc.pageCount()
+
+    def text(self, index: int) -> list[str]:
+        page = self.doc.pageAtIndex_(index)
+        text = str(page.string() or "") if page is not None else ""
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    def size(self, index: int) -> tuple[float, float]:
+        """Page size in points, as displayed (rotation applied)."""
+        import Quartz
+
+        page = self.doc.pageAtIndex_(index).pageRef()
+        box = Quartz.CGPDFPageGetBoxRect(page, Quartz.kCGPDFCropBox)
+        w, h = box.size.width, box.size.height
+        return (h, w) if Quartz.CGPDFPageGetRotationAngle(page) % 180 else (w, h)
+
+    def render(self, index: int, size: tuple[int, int] = V5_SIZE):
+        """The page as an RGB image of the given size: scaled to fit and centered."""
+        import Quartz
+        from PIL import Image
+
+        page = self.doc.pageAtIndex_(index).pageRef()
+        w, h = self.size(index)
+        width, height = size
+        scale = min(width / w, height / h)
+        ctx = Quartz.CGBitmapContextCreate(None, width, height, 8, width * 4, Quartz.CGColorSpaceCreateDeviceRGB(),
+                                           Quartz.kCGImageAlphaPremultipliedLast)
+        Quartz.CGContextSetRGBFillColor(ctx, 1, 1, 1, 1)
+        Quartz.CGContextFillRect(ctx, Quartz.CGRectMake(0, 0, width, height))
+        Quartz.CGContextTranslateCTM(ctx, (width - w * scale) / 2, (height - h * scale) / 2)
+        Quartz.CGContextScaleCTM(ctx, scale, scale)
+        # Handles the crop box origin and page rotation; never scales up, so it gets the unscaled rect.
+        Quartz.CGContextConcatCTM(ctx, Quartz.CGPDFPageGetDrawingTransform(
+            page, Quartz.kCGPDFCropBox, Quartz.CGRectMake(0, 0, w, h), 0, True))
+        Quartz.CGContextDrawPDFPage(ctx, page)
+        image = Quartz.CGBitmapContextCreateImage(ctx)
+        data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(image))
+        return Image.frombuffer("RGBA", (width, height), bytes(data), "raw", "RGBA",
+                                Quartz.CGImageGetBytesPerRow(image), 1).convert("RGB")
+
+
+PDF_PIXELS_PER_POINT = 226 / 72  # current-format ink on a PDF: tablet pixels, 1 PDF point = 226/72 of them
+
+
+def draw_on_pdf_page(pdf: Pdf, index: int, ink_png: Path, out_png: Path) -> None:
+    """Firmware 2.x ink: screen pixels over the page as the tablet shows it, scaled to fit the
+    1404x1872 screen and centered. The ink (dark on white) darkens what is under it."""
+    from PIL import Image, ImageChops
+
+    ink = Image.open(ink_png).convert("RGB")
+    ImageChops.multiply(pdf.render(index, ink.size), ink).save(out_png)
+
+
+def ink_origin(rm_path: Path) -> tuple[float, float]:
+    """Where the top left of a current-format page's rendering is, in tablet pixels: x from the
+    page's center line, y from its top. The renderer grows the image to fit ink beyond the screen."""
+    from rmscene import read_tree
+
+    from ._rmc.svg import build_anchor_pos, get_bounding_box
+
+    with capture_library_warnings():  # already reported when the page was rendered
+        tree = read_tree(io.BytesIO(rm_path.read_bytes()))
+    x_min, _, y_min, _ = get_bounding_box(tree.root, build_anchor_pos(tree.root_text))
+    return x_min, y_min
+
+
+def draw_on_pdf_page_v6(pdf: Pdf, index: int, ink_png: Path, origin: tuple[float, float], out_png: Path) -> None:
+    """Current-format ink: tablet pixels at 226 dpi of the PDF page, from the top of its center line.
+    The image covers the page at that resolution, grown to include ink outside it."""
+    from PIL import Image, ImageChops
+
+    w, h = pdf.size(index)
+    width, height = round(w * PDF_PIXELS_PER_POINT), round(h * PDF_PIXELS_PER_POINT)
+    ink = Image.open(ink_png).convert("RGB")
+    x, y = round(width / 2 + origin[0]), round(origin[1])
+    left, top = min(0, x), min(0, y)
+    right, bottom = max(width, x + ink.width), max(height, y + ink.height)
+    canvas = Image.new("RGB", (right - left, bottom - top), "white")
+    canvas.paste(pdf.render(index, (width, height)), (-left, -top))
+    layer = Image.new("RGB", canvas.size, "white")
+    layer.paste(ink, (x - left, y - top))
+    ImageChops.multiply(canvas, layer).save(out_png)
+
+
 def render_page(rm_path: Path, png_path: Path, ink_path: Path | None = None) -> list[str]:
     """Render a .rm page (v6, or legacy v3/v5) to PNG; return its typed text lines.
     With ink_path, a page with typed text is also rendered there without it, for OCR."""
     data = rm_path.read_bytes()
-    if data.startswith(LINES_HEADER) and not data[len(LINES_HEADER):43].strip().startswith(b"6"):
+    if is_legacy(data):
         render_page_v5(data, png_path)  # firmware 2.x pages: ink only, no typed text
         return []
 
@@ -271,9 +391,28 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
             original = f"original.{ext}"
             shutil.copy2(src, out / original)
 
+    pdf = None
+    if file_type in ("pdf", "epub") and (raw / f"{uuid}.pdf").exists():  # an EPUB comes with a PDF the tablet made
+        try:
+            pdf = Pdf(raw / f"{uuid}.pdf")
+        except Exception as e:
+            log.warning("%s [%s]: could not read the PDF: %s: %s", title or uuid, uuid[:8], type(e).__name__, e)
+    # Ink is drawn on the PDF page in the layout of its format (both checked against real pages).
+    # Landscape documents are not verified, so their ink is shown on its own.
+    landscape = content.get("orientation") == "landscape"
+
     pages = []
-    for n, pid in enumerate(page_ids(content), start=1):
+    for n, (pid, pdf_index) in enumerate(page_entries(content), start=1):
         page = Page(number=n, page_id=pid, status="blank")
+        if pdf is not None:
+            if pdf_index is not None and pdf_index < pdf.page_count:
+                page.pdf_page = pdf_index + 1
+                try:
+                    page.pdf_text = pdf.text(pdf_index)
+                except Exception as e:
+                    log.warning("%s [%s], page %d: PDF text failed: %s", title or uuid, uuid[:8], n, e)
+            else:
+                page.inserted = True
         rm = raw / uuid / f"{pid}.rm"
         if rm.exists():
             img = f"pages/{n:04d}.png"
@@ -290,6 +429,20 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
             page.warnings = warned
             for w in warned:
                 log.warning("%s: %s", label, w)
+            if page.image and page.pdf_page:
+                if not landscape:
+                    try:
+                        if not ink.exists():
+                            shutil.copy(out / img, ink)  # OCR reads the ink alone, not the printed page
+                        if is_legacy(rm.read_bytes()):
+                            draw_on_pdf_page(pdf, page.pdf_page - 1, out / img, out / img)
+                        else:
+                            draw_on_pdf_page_v6(pdf, page.pdf_page - 1, out / img, ink_origin(rm), out / img)
+                    except Exception as e:
+                        log.warning("%s: could not draw the PDF page under the ink: %s: %s", label, type(e).__name__, e)
+                        page.note = "ink only: the PDF page could not be drawn under it"
+                else:
+                    page.note = "ink only, without the PDF page under it"
             if page.image and do_ocr:
                 try:
                     # OCR the handwriting-only image if there is one: typed text is already exact
@@ -297,10 +450,10 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
                     source = ink if ink.exists() else out / page.image
                     page.ocr = [t for t in ocr(source, languages, engine) if t.casefold() not in typed]
                 except Exception as e:
-                    page.note = f"OCR failed ({type(e).__name__})"
+                    page.note = "; ".join(filter(None, [page.note, f"OCR failed ({type(e).__name__})"]))
             ink.unlink(missing_ok=True)
         elif file_type in ("pdf", "epub"):
-            page.status, page.note = "original", "no annotations; see original file"
+            page.status, page.note = "original", "no annotations"
         pages.append(page)
 
     d = Derived(file_type, original, pages)
@@ -328,6 +481,10 @@ def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, 
         lines += ["", f"## Page {p.number}", ""]
         if p.image:
             lines += [f"![Page {p.number}]({p.image})", ""]
+        if p.pdf_page:
+            lines += [f"_Original page {p.pdf_page}_", ""]
+        elif p.inserted:
+            lines += ["_Page added on the tablet; not in the original_", ""]
         if p.note:
             lines += [f"_{esc(p.note)}_", ""]
         for w in p.warnings:
@@ -340,4 +497,6 @@ def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, 
             lines += ["### Handwriting (OCR, unverified — check the image)", "", *p.ocr, ""]
         elif p.status == "rendered":
             lines += ["_(no text recognized — check the image)_", ""]
+        if p.pdf_text:  # escaped so a line like "## Page 3" can't pose as a page heading
+            lines += ["### PDF text", "", *[("\\" + t if t.startswith(("#", ">")) else t) for t in p.pdf_text], ""]
     return "\n".join(lines).rstrip() + "\n"

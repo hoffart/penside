@@ -91,6 +91,21 @@ def write_pdf(path: Path, lines: list[str]) -> None:
     surface.finish()
 
 
+def write_pdf_pages(path: Path, pages: list[list[str]], size=(595, 842)) -> None:
+    """A PDF with one page per entry, each a few lines of text from the top left."""
+    import cairocffi as cairo
+
+    surface = cairo.PDFSurface(str(path), *size)
+    ctx = cairo.Context(surface)
+    ctx.set_font_size(18)
+    for lines in pages:
+        for i, text in enumerate(lines):
+            ctx.move_to(60, 100 + 30 * i)
+            ctx.show_text(text)
+        ctx.show_page()
+    surface.finish()
+
+
 class Library:
     def __init__(self, root: Path):
         self.root = root
@@ -119,6 +134,32 @@ class Library:
         self.meta(u, name, parent, "DocumentType")
         write_pdf(self.root / f"{u}.pdf", text)
         self._content(u, "pdf", [{"ink": annotations[i]} if i in annotations else {} for i in range(1)])
+        return u
+
+    def pdf_doc(self, name: str, parent: str, pdf_pages: list[list[str]], pages: list[tuple[int | None, dict]],
+                legacy: bool = False, **content) -> str:
+        """A PDF as the tablet shows it: pages = [(PDF page index or None if added on the tablet,
+        annotation dict as for notebook pages)]. legacy=True writes a formatVersion 1 .content."""
+        u = uid(f"pdfdoc:{parent}:{name}")
+        self.meta(u, name, parent, "DocumentType")
+        write_pdf_pages(self.root / f"{u}.pdf", pdf_pages)
+        ids = []
+        for n, (_, page) in enumerate(pages):
+            pid = uid(f"page:{u}:{n}")
+            ids.append(pid)
+            if page.get("v5"):
+                write_rm_v5(self.root / u / f"{pid}.rm", page["v5"])
+            elif page:
+                write_rm(self.root / u / f"{pid}.rm", page.get("typed", ""), page.get("ink", ""))
+        if legacy:
+            data = {"fileType": "pdf", "formatVersion": 1, "pages": ids,
+                    "redirectionPageMap": [-1 if r is None else r for r, _ in pages]}
+        else:
+            data = {"fileType": "pdf", "formatVersion": 2, "cPages": {"pages": [
+                {"id": pid, "idx": {"value": f"b{chr(ord('a') + n)}"},
+                 **({} if r is None else {"redir": {"value": r}})}
+                for n, (pid, (r, _)) in enumerate(zip(ids, pages))]}}
+        (self.root / f"{u}.content").write_text(json.dumps({**data, **content}))
         return u
 
     def _content(self, u: str, file_type: str, pages: list[dict]) -> None:

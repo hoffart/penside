@@ -154,8 +154,8 @@ def build_server(output_dir: Path) -> MCPServer:
 
     @server.tool(annotations=READ_ONLY)
     def search_notes(query: str, folder: str = "", limit: int = 20) -> dict[str, Any]:
-        """Find pages that contain all words of `query` (case-insensitive), in typed text, handwriting OCR or
-        the notebook title. Returns notebook path, page number and matching lines; `more` is true when
+        """Find pages that contain all words of `query` (case-insensitive), in typed text, handwriting OCR,
+        the text of PDF pages, or the notebook title. Returns notebook path, page number and matching lines; `more` is true when
         results were cut off at `limit` (max 100). OCR can misspell words,
         so try variants, and remember that pages with ink but no recognized text cannot be found by search."""
         terms = [t.casefold() for t in query.split()]

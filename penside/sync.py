@@ -120,7 +120,7 @@ def _ocr_status(d, do_ocr: bool) -> str:
     images = [p for p in d.pages if p.image]
     if not images:
         return "OCR n/a (no ink pages)"
-    failed = sum(p.note.startswith("OCR failed") for p in images)
+    failed = sum("OCR failed" in p.note for p in images)
     with_text = [p for p in images if p.ocr]
     chars = sum(len(t) for p in with_text for t in p.ocr)
     out = f"OCR {chars:,} chars on {len(with_text)}/{len(images)} pages" if with_text else "OCR no text"

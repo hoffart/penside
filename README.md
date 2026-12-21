@@ -126,7 +126,7 @@ claude mcp add --scope user penside -- penside mcp
 ## Limitations
 
 - Renders v6 `.rm` pages (firmware 3.x) with rmc, and legacy v3/v5 pages (firmware 2.x, not yet edited on 3.x) with a simple built-in renderer: plain strokes, no pen textures. Pages that still fail to render are listed as "could not render" rather than dropped. Pages where the reader skipped data it doesn't understand (newer firmware) get a "Reader warning" in `note.md`; warnings in the log name the notebook and page.
-- PDF/EPUB: the original file is copied, and pages with annotations get an ink-only PNG; ink is not drawn over the PDF page. PDF text is not extracted into `note.md`.
+- PDF/EPUB: the original file is copied, and each page in `note.md` gets the text of its PDF page (searchable, exact) and its page number in the original; pages added on the tablet are marked. Pages with annotations get a PNG of the ink drawn on the PDF page, as the tablet shows it (both the firmware 2.x and the current page format). Landscape documents get an ink-only PNG for now (their layout isn't verified yet), and `note.md` says so. For an EPUB, the PDF the tablet made from it is used. Handwriting OCR reads only the ink, not the printed page.
 - No page templates (lines/grids) in the images, and no full-text index (use `rg`).
 - OCR quality depends a lot on the handwriting. Run `penside ocr-test` on a few of your page PNGs to compare the engines, and set `ocr_engine` to the better one.
 

@@ -457,6 +457,7 @@ dependencies = [
     { name = "mcp" },
     { name = "ocrmac" },
     { name = "pillow" },
+    { name = "pyobjc-framework-quartz" },
     { name = "rmscene" },
 ]
 
@@ -471,6 +472,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.4" },
     { name = "ocrmac", specifier = ">=1.0" },
     { name = "pillow", specifier = ">=10" },
+    { name = "pyobjc-framework-quartz", specifier = ">=10" },
     { name = "rmscene", specifier = ">=0.8,<0.9" },
 ]
 

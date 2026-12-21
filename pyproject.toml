@@ -18,6 +18,7 @@ dependencies = [
   "cairosvg>=2.7",
   "ocrmac>=1.0",
   "pillow>=10",
+  "pyobjc-framework-Quartz>=10",  # PDFKit/Quartz: PDF text and pages under the ink
   "mcp>=2.4",
 ]
 

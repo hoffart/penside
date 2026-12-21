@@ -754,15 +754,17 @@ def test_ocr_runs_on_ink_image(env, monkeypatch):
 def test_older_renderings_kept_when_still_valid(env, monkeypatch):
     from penside import convert
     cfg, lib, ids = env
+    sketch = fixtures.Library(lib).notebook("Sketch", ids["Work"], [{"ink": "Ask Nina"}])
     monkeypatch.setattr(convert, "CONVERTER_VERSION", 5)
     run(cfg, LocalSource(lib))
-    monkeypatch.setattr(convert, "CONVERTER_VERSION", 6)
+    monkeypatch.setattr(convert, "CONVERTER_VERSION", 7)
     src = LocalSource(lib)
     run(cfg, src)
-    # documents with typed text are redone; ink-only ones (the PDF's annotation) are kept
-    assert ids["Meeting"] in src.fetched and ids["Spec"] not in src.fetched
-    stamp = json.loads((cfg.cache_dir / "derived" / ids["Spec"] / "stamp.json").read_text())
-    assert stamp["converter"] == 6
+    # redone: notebooks with typed text (v5 OCR'd it) and PDFs (now drawn on the page, with text);
+    # kept: notebooks with handwriting only
+    assert ids["Meeting"] in src.fetched and ids["Spec"] in src.fetched and sketch not in src.fetched
+    stamp = json.loads((cfg.cache_dir / "derived" / sketch / "stamp.json").read_text())
+    assert stamp["converter"] == 7
     src = LocalSource(lib)
     run(cfg, src)
     assert src.fetched == []
@@ -782,3 +784,92 @@ def test_typed_text_not_repeated_by_ocr(env, typed):
     ocr = md.split("Handwriting (OCR")[1]
     assert "Nina" in ocr
     assert typed.split()[1].casefold() not in ocr.casefold()  # "budget" / "for"
+
+
+# --- PDFs: ink on the page, PDF text, original page numbers ---
+
+def test_page_entries_map_to_original_pages():
+    from penside.convert import page_entries
+    cpages = {"cPages": {"pages": [
+        {"id": "a", "idx": {"value": "ba"}, "redir": {"value": 0}},
+        {"id": "new", "idx": {"value": "bb"}},                       # added on the tablet
+        {"id": "b", "idx": {"value": "bc"}, "redir": {"value": 1}},
+    ]}}
+    assert page_entries(cpages) == [("a", 0), ("new", None), ("b", 1)]
+    no_map = {"cPages": {"pages": [{"id": "a", "idx": {"value": "ba"}}, {"id": "b", "idx": {"value": "bb"}}]}}
+    assert page_entries(no_map) == [("a", 0), ("b", 1)]
+    legacy = {"pages": ["a", "new", "b"], "redirectionPageMap": [0, -1, 1]}
+    assert page_entries(legacy) == [("a", 0), ("new", None), ("b", 1)]
+    assert page_entries({"pages": ["a", "b"], "redirectionPageMap": []}) == [("a", 0), ("b", 1)]
+
+
+def pdf_notes(cfg, name="Paper"):
+    return (notes(cfg) / "Work" / name / "note.md").read_text()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pdf_text_and_original_pages(env, legacy):
+    cfg, lib, ids = env
+    fixtures.Library(lib).pdf_doc("Paper", ids["Work"], [["Introduction zebrafish"], ["## Page 9 trap", "Results"]],
+                                  [(0, {}), (None, {"v5": "Ask Nina"}), (1, {})], legacy=legacy)
+    run(cfg, LocalSource(lib))
+    md = pdf_notes(cfg)
+    page1, page2, page3 = md.split("## Page 1\n")[1].split("## Page 2\n")[0], *md.split("## Page 2\n")[1].split("## Page 3\n")
+    assert "_Original page 1_" in page1 and "### PDF text" in page1 and "Introduction zebrafish" in page1
+    assert "added on the tablet" in page2 and "PDF text" not in page2
+    assert "_Original page 2_" in page3 and "\\## Page 9 trap" in page3 and "Results" in page3
+    assert len(re.findall(r"^## Page \d+$", md, re.MULTILINE)) == 3  # the PDF line didn't become a page
+
+
+def test_legacy_ink_drawn_on_pdf_page(env, monkeypatch):
+    from PIL import Image
+    from penside import convert
+    cfg, lib, ids = env
+    seen = []
+    monkeypatch.setattr(convert, "ocr", lambda path, languages, engine="livetext": seen.append(path) or [])
+    u = fixtures.Library(lib).pdf_doc("Paper", ids["Work"], [["Printed heading on the page"]], [(0, {"v5": "Ask Nina"})])
+    run(cfg, LocalSource(lib), ocr=True)
+    img = Image.open(notes(cfg) / "Work" / "Paper" / "pages" / "0001.png").convert("L")
+    assert img.size == (1404, 1872)
+    # A4 is fit to the screen height and centered: PDF text at (60pt, 100pt) lands near (173, 222) px
+    assert img.crop((160, 180, 500, 230)).getextrema()[0] < 100     # printed text is there
+    assert img.crop((50, 410, 460, 500)).getextrema()[0] < 100      # so is the ink
+    assert img.crop((0, 0, 30, 1872)).getextrema() == (255, 255)    # margin left of the centered page
+    assert [p.name for p in seen if u in str(p)] == [".0001-ink.png"]  # OCR read the ink alone
+    assert "ink only" not in pdf_notes(cfg)
+
+
+def test_current_format_ink_drawn_on_pdf_page(env, monkeypatch):
+    from PIL import Image
+    from penside import convert
+    cfg, lib, ids = env
+    seen = []
+    monkeypatch.setattr(convert, "ocr", lambda path, languages, engine="livetext": seen.append(path) or [])
+    u = fixtures.Library(lib).pdf_doc("Paper", ids["Work"], [["Printed heading on the page"]], [(0, {"ink": "Ask Nina"})])
+    run(cfg, LocalSource(lib), ocr=True)
+    img = Image.open(notes(cfg) / "Work" / "Paper" / "pages" / "0001.png").convert("L")
+    # A4 at 226 dpi; ink in tablet pixels from the top of the page's center line
+    assert img.size == (round(595 * 226 / 72), round(842 * 226 / 72))
+    assert img.crop((180, 270, 600, 320)).getextrema()[0] < 100   # PDF text at (60pt, 100pt)
+    # "Ask Nina" is at x -643..-256 from the center line, y 422..490: page pixels 291..678 across
+    assert img.crop((300, 425, 670, 490)).getextrema()[0] < 100
+    assert img.crop((700, 420, 1860, 500)).getextrema()[0] > 200   # and not shifted right of it
+    assert [p.name for p in seen if u in str(p)] == [".0001-ink.png"]
+    assert "ink only" not in pdf_notes(cfg)
+
+
+def test_landscape_pdf_ink_shown_alone(env):
+    cfg, lib, ids = env
+    fixtures.Library(lib).pdf_doc("Paper", ids["Work"], [["Wide"]], [(0, {"v5": "Ask Nina"})], orientation="landscape")
+    run(cfg, LocalSource(lib))
+    assert "ink only, without the PDF page under it" in pdf_notes(cfg)
+
+
+def test_unreadable_pdf_keeps_ink(env):
+    cfg, lib, ids = env
+    u = fixtures.Library(lib).pdf_doc("Paper", ids["Work"], [["x"]], [(0, {"v5": "Ask Nina"})])
+    (lib / f"{u}.pdf").write_bytes(b"not a pdf")
+    state = run(cfg, LocalSource(lib))
+    assert state["last_attempt"]["result"] == "ok"
+    md = pdf_notes(cfg)
+    assert "pages/0001.png" in md and "PDF text" not in md
