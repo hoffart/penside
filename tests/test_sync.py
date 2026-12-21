@@ -1,8 +1,7 @@
-import io
 import json
 import re
+import subprocess
 import sys
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -10,7 +9,7 @@ import pytest
 from penside import sync
 from penside.config import Config, parse_folder, parse_folders
 from penside.convert import page_ids
-from penside.device import DeviceError, LocalSource, Offline, SshSource, doc_command, metadata_command
+from penside.device import XOCHITL, DeviceError, LocalSource, Offline, SshSource, doc_command, metadata_command
 from penside.tree import ScopeError, resolve
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -293,21 +292,18 @@ def test_config_folders_parsing():
 
 class FakeSsh:
     def __init__(self, lib: Path, reachable=("10.11.99.1",)):
-        self.lib, self.reachable, self.calls = lib, reachable, []
+        self.lib, self.reachable, self.calls, self.stdouts = lib, reachable, [], []
 
-    def __call__(self, args, timeout):
+    def __call__(self, args, timeout, stdout=None):
+        """Runs the real remote command locally with sh, against the fixture dir."""
         self.calls.append(args)
+        self.stdouts.append(stdout)
         host, command = args[-2].split("@")[1], args[-1]
         if host not in self.reachable:
             return 255, b"", b"ssh: connect to host port 22: Operation timed out"
-        if command == "true":
-            return 0, b"", b""
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as tf:
-            pattern = "*.metadata" if command == metadata_command() else command.split("-- ")[1]
-            for p in sorted(self.lib.glob(pattern)):
-                tf.add(p, arcname=p.name)
-        return 0, buf.getvalue(), b""
+        p = subprocess.run(["sh", "-c", command.replace(XOCHITL, str(self.lib))],
+                           stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        return p.returncode, p.stdout or b"", p.stderr
 
 
 def test_ssh_source_end_to_end(env):
@@ -340,7 +336,7 @@ def test_ssh_offline_and_injection(env):
 def test_ssh_auth_failure_is_error_not_offline(env):
     cfg, lib, _ = env
 
-    def runner(args, timeout):
+    def runner(args, timeout, stdout=None):
         return 255, b"", b"root@10.11.99.1: Permission denied (publickey)."
     src = SshSource(["10.11.99.1"], Path("/k"), runner=runner)
     with pytest.raises(DeviceError):
@@ -602,10 +598,10 @@ def test_connection_lost_mid_sync_is_offline(env):
     bump(lib, ids["Alpha"], "1800000000000")
     fake = FakeSsh(lib)
 
-    def dropping(args, timeout):
+    def dropping(args, timeout, stdout=None):
         if args[-1] == doc_command(ids["Alpha"]):
             return 255, b"", b"client_loop: send disconnect: Broken pipe"
-        return fake(args, timeout)
+        return fake(args, timeout, stdout)
     state = run(cfg, SshSource(["10.11.99.1"], Path("/k"), runner=dropping))
     assert state["last_attempt"]["result"] == "offline" and "connection lost" in state["last_attempt"]["message"]
     assert all_text(notes(cfg)) == before
@@ -686,3 +682,31 @@ def test_finder_metadata_does_not_force_rebuild(env):
     run(cfg, LocalSource(lib))
     (notes(cfg) / "Work" / ".DS_Store").write_bytes(b"finder")
     assert run(cfg, LocalSource(lib))["last_success"]["rebuilt"] is False
+
+
+# --- transfers: streamed to disk, only the files conversion reads ---
+
+def test_transfers_stream_to_files(env):
+    cfg, lib, _ = env
+    fake = FakeSsh(lib)
+    run(cfg, SshSource(["10.11.99.1"], Path("/k"), runner=fake))
+    tars = [out for args, out in zip(fake.calls, fake.stdouts) if args[-1] != "true"]
+    assert tars and all(out is not None and not isinstance(out, int) for out in tars)  # never piped into memory
+    assert not list(cfg.cache_dir.rglob("*.tar"))
+
+
+def test_fetch_skips_thumbnails_and_caches(env, tmp_path):
+    cfg, lib, ids = env
+    u = ids["Spec"]
+    for junk in (f"{u}.thumbnails", f"{u}.cache", f"{u}.highlights", f"{u}.textconversion"):
+        (lib / junk).mkdir()
+        (lib / junk / "x.png").write_bytes(b"junk")
+    (lib / f"{u}.pagedata").write_text("Blank")
+    src = SshSource(["10.11.99.1"], Path("/k"), runner=FakeSsh(lib))
+    src.connect()
+    dest = tmp_path / "raw"
+    src.fetch_doc(u, dest)
+    assert sorted(p.name for p in dest.iterdir()) == [u, f"{u}.content", f"{u}.pdf"]
+    local = tmp_path / "local"
+    LocalSource(lib).fetch_doc(u, local)
+    assert sorted(p.name for p in local.iterdir()) == [u, f"{u}.content", f"{u}.pdf"]

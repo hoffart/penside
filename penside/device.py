@@ -2,12 +2,12 @@
 
 Only two fixed commands ever run on the tablet, both read-only:
   1. tar all *.metadata files
-  2. tar the files of one document (UUID validated by regex)
+  2. tar the files of one document that penside reads (UUID validated by regex)
+Archives are streamed to a file on disk, never held in memory.
 """
 
 from __future__ import annotations
 
-import io
 import json
 import re
 import shutil
@@ -37,13 +37,21 @@ def metadata_command() -> str:
     return f"cd {XOCHITL} && tar -cf - -- *.metadata"
 
 
+def doc_parts(uuid: str) -> list[str]:
+    """The files of one document that conversion reads: structure, original PDF/EPUB, pages.
+    Not thumbnails, caches, highlights or text conversions."""
+    u = check_uuid(uuid)
+    return [f"{u}.content", f"{u}.pdf", f"{u}.epub", u]
+
+
 def doc_command(uuid: str) -> str:
-    return f"cd {XOCHITL} && tar -cf - -- {check_uuid(uuid)}*"
+    parts = " ".join(doc_parts(uuid))
+    return f"cd {XOCHITL} && tar -cf - -- $(for f in {parts}; do [ -e $f ] && echo $f; done)"
 
 
-def _safe_extract(data: bytes, dest: Path, prefix: str | None = None) -> list[str]:
+def _safe_extract(archive: Path, dest: Path, prefix: str | None = None) -> list[str]:
     names = []
-    with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+    with tarfile.open(archive) as tf:
         for m in tf.getmembers():
             if not (m.isfile() or m.isdir()):
                 continue  # no symlinks, devices, etc.
@@ -91,9 +99,10 @@ class SshSource:
         ]
 
     @staticmethod
-    def _subprocess_run(args: list[str], timeout: int) -> tuple[int, bytes, bytes]:
-        p = subprocess.run(args, capture_output=True, timeout=timeout)
-        return p.returncode, p.stdout, p.stderr
+    def _subprocess_run(args: list[str], timeout: int, stdout=None) -> tuple[int, bytes, bytes]:
+        """Run ssh; its output goes to the open file `stdout` if given, else is returned."""
+        p = subprocess.run(args, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        return p.returncode, p.stdout or b"", p.stderr
 
     def connect(self) -> str:
         """Pick the first reachable host (USB first, then Wi-Fi)."""
@@ -113,10 +122,12 @@ class SshSource:
             errors.append(f"{host}: {msg[0]}")
         raise Offline("; ".join(errors) or "no hosts configured")
 
-    def _tar(self, command: str, timeout: int) -> bytes:
+    def _tar(self, command: str, timeout: int, archive: Path) -> None:
+        """Run a tar command on the tablet, streaming the archive into the file `archive`."""
         assert self.host, "connect() first"
         try:
-            code, out, err = self._run(self.ssh_args(self.host, command), timeout)
+            with archive.open("wb") as out:
+                code, _, err = self._run(self.ssh_args(self.host, command), timeout, out)
         except subprocess.TimeoutExpired as e:
             raise DeviceError("transfer timed out") from e
         if code == 255:  # ssh's own error (connection dropped); auth was checked in connect()
@@ -124,17 +135,26 @@ class SshSource:
             raise Offline(f"{self.host}: connection lost: {msg[0][:200]}")
         if code != 0:
             raise DeviceError(f"remote command failed (exit {code}): {err.decode(errors='replace').strip()[:200]}")
-        return out
 
     def list_metadata(self, scratch: Path) -> dict[str, dict]:
         shutil.rmtree(scratch, ignore_errors=True)
         scratch.mkdir(parents=True)
-        names = _safe_extract(self._tar(metadata_command(), 120), scratch)
+        archive = scratch / ".metadata.tar"
+        try:
+            self._tar(metadata_command(), 120, archive)
+            names = _safe_extract(archive, scratch)
+        finally:
+            archive.unlink(missing_ok=True)
         return _parse_metadata_dir(names, scratch)
 
     def fetch_doc(self, uuid: str, dest: Path) -> None:
         dest.mkdir(parents=True, exist_ok=True)
-        _safe_extract(self._tar(doc_command(uuid), 600), dest, prefix=check_uuid(uuid))
+        archive = dest / f".{check_uuid(uuid)}.tar"  # the prefix check below keeps it out of the extraction
+        try:
+            self._tar(doc_command(uuid), 600, archive)
+            _safe_extract(archive, dest, prefix=uuid)
+        finally:
+            archive.unlink(missing_ok=True)
 
 
 class LocalSource:
@@ -158,7 +178,9 @@ class LocalSource:
         check_uuid(uuid)
         self.fetched.append(uuid)
         dest.mkdir(parents=True, exist_ok=True)
-        for p in self.root.glob(f"{uuid}*"):
+        for p in (self.root / name for name in doc_parts(uuid)):
+            if not p.exists():
+                continue
             if p.is_dir():
                 shutil.copytree(p, dest / p.name, dirs_exist_ok=True)
             else:
