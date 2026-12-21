@@ -28,10 +28,12 @@ MARKER_CONTENT = b"penside notes v1\n"
 STATUS_HEADER = b"# penside sync status\n"
 CACHE_MARKER = ".penside-cache"
 CACHE_MARKER_CONTENT = b"penside cache v1\n"
+LOG_HINT = "~/Library/Logs/penside.log"
 RETRY_BASE = 300        # seconds before retrying a document that failed; doubles per attempt
 RETRY_MAX = 6 * 3600
 NOTES_FORMAT = 1        # bump when the layout of the notes tree changes, to force a rebuild
 CLONE_NOFOLLOW = 0x0001
+RENAME_SWAP = 0x0002
 
 
 class UnsafeOutput(Exception):
@@ -102,6 +104,8 @@ def write_status_md(cfg: Config, state: dict) -> None:
         + (f" via {s.get('host')} — {s.get('documents')} documents, {s.get('pages')} pages" if s else ""),
         f"- Last attempt: {a.get('time', 'never')} — {a.get('result', '-')}"
         + (f": {a['message']}" if a.get("message") else ""),
+        *([f"- {s['skipped']} document(s) not mirrored: a folder above them is missing on the tablet "
+           f"(names in {LOG_HINT})"] if s.get("skipped") else []),
         "",
         "Notes reflect the tablet as of the last successful sync. If that is old, tell the user the data may be stale.",
     ]
@@ -247,15 +251,30 @@ def _tree_signature(root: Path) -> str:
 _libc = None
 
 
-def _clonefile(src: Path, dst: Path) -> None:
-    """APFS copy-on-write clone of a file or a whole directory tree (macOS clonefile(2))."""
+def _libc_call(name: str, *args) -> None:
+    """Call a macOS libc function taking (path, path, flags); raise OSError on failure."""
     global _libc
     if _libc is None:
         _libc = ctypes.CDLL(None, use_errno=True)
-        _libc.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
-    if _libc.clonefile(os.fsencode(src), os.fsencode(dst), CLONE_NOFOLLOW) != 0:
+    fn = getattr(_libc, name)
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+    if fn(os.fsencode(args[0]), os.fsencode(args[1]), args[2]) != 0:
         err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err), str(dst))
+        raise OSError(err, os.strerror(err), str(args[1]))
+
+
+def _clonefile(src: Path, dst: Path) -> None:
+    """APFS copy-on-write clone of a file or a whole directory tree (macOS clonefile(2))."""
+    _libc_call("clonefile", src, dst, CLONE_NOFOLLOW)
+
+
+def _swap_dirs(a: Path, b: Path) -> bool:
+    """Exchange two directories in one step (macOS renamex_np with RENAME_SWAP); False if unsupported."""
+    try:
+        _libc_call("renamex_np", a, b, RENAME_SWAP)
+        return True
+    except (OSError, AttributeError):
+        return False
 
 
 def _clone_tree(src: Path, dst: Path) -> None:
@@ -329,7 +348,10 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
         shutil.rmtree(scratch, ignore_errors=True)  # holds out-of-scope titles; don't keep
     if not metadata:
         raise DeviceError("tablet returned no metadata at all; refusing to treat as empty")
-    docs, empty_folders = resolve(metadata, cfg.folders or None)
+    skipped: list = []
+    docs, empty_folders = resolve(metadata, cfg.folders or None, skipped)
+    for doc in skipped:
+        log.warning("%s [%s]: not mirrored: a folder above it is missing on the tablet", doc.name, doc.uuid[:8])
 
     log.info("connected via %s; %d documents in scope (%s)", source.host, len(docs), scope_label(cfg))
 
@@ -431,7 +453,8 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
     out = cfg.output_dir
     live = out / "notes"
     _check_mirror(live)
-    summary = {"documents": len(docs), "pages": pages_total, "changed": changed, "failed": len(failures)}
+    summary = {"documents": len(docs), "pages": pages_total, "changed": changed, "failed": len(failures),
+               "skipped": len(skipped)}
     published = state.get("published") or {}
     if (published.get("fingerprint") == fingerprint and live.is_dir()
             and published.get("tree") == _tree_signature(live)):
@@ -465,17 +488,21 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
         old.rename(live)
     if old.exists():
         shutil.rmtree(old)
-    if live.exists():
-        live.rename(old)
-    try:
-        build.rename(live)
-    except OSError:
-        if old.exists() and not live.exists():
-            old.rename(live)
-        raise
-    _check_mirror(old)
-    if old.exists():
-        shutil.rmtree(old)
+    if live.exists() and _swap_dirs(build, live):  # atomic: readers never find notes/ missing
+        _check_mirror(build)  # now the previous tree
+        shutil.rmtree(build)
+    else:  # no live tree yet, or a volume without atomic swap
+        if live.exists():
+            live.rename(old)
+        try:
+            build.rename(live)
+        except OSError:
+            if old.exists() and not live.exists():
+                old.rename(live)
+            raise
+        _check_mirror(old)
+        if old.exists():
+            shutil.rmtree(old)
 
     state["published"] = {"fingerprint": fingerprint, "tree": _tree_signature(live)}
     summary.update(removed=_prune(derived_root, docs), rebuilt=True)

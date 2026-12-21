@@ -461,6 +461,15 @@ def convert(raw: Path, uuid: str, out: Path, languages: list[str], do_ocr: bool 
     return d
 
 
+def _local_iso(last_modified: str) -> str:
+    """The tablet's lastModified (ms since 1970) as local time, e.g. 2026-12-21T10:23:15+01:00."""
+    if not str(last_modified).isdigit():
+        return ""
+    from datetime import datetime
+
+    return datetime.fromtimestamp(int(last_modified) / 1000).astimezone().isoformat(timespec="seconds")
+
+
 def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, d: Derived,
                   warning: str = "") -> str:
     def esc(s: str) -> str:  # keep note content from turning into headings/links
@@ -470,6 +479,7 @@ def note_markdown(title: str, folder: list[str], uuid: str, last_modified: str, 
              f"- Folder: {' / '.join(folder) or '(top level)'}",
              f"- Document ID: {uuid}",
              f"- Type: {d.file_type}, {len(d.pages)} page(s)",
+             *([f"- Last modified: {_local_iso(last_modified)}"] if _local_iso(last_modified) else []),
              f"- Tablet lastModified: {last_modified}"]
     if d.original:
         lines.append(f"- Original file: [{d.original}]({d.original})")

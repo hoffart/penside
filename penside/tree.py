@@ -21,10 +21,14 @@ def _alive(meta: dict) -> bool:
     return not meta.get("deleted") and meta.get("parent") != "trash"
 
 
-def resolve(metadata: dict[str, dict], folders: list[list[str]] | None) -> tuple[list[Doc], list[list[str]]]:
+def resolve(metadata: dict[str, dict], folders: list[list[str]] | None,
+            skipped: list[Doc] | None = None) -> tuple[list[Doc], list[list[str]]]:
     """Return (docs, empty_folder_paths), all with full paths from the library root.
 
     folders=None mirrors the whole library; otherwise only the subtrees of the given folder paths.
+    Live documents left out because a folder above them is missing or loops are added to `skipped`
+    (whole library only: with folders set, such a document can't be placed in or out of scope).
+    Documents in a trashed or deleted folder are left out silently, as on the tablet.
     """
     coll = {u: m for u, m in metadata.items() if m.get("type") == "CollectionType" and _alive(m)}
 
@@ -42,12 +46,19 @@ def resolve(metadata: dict[str, dict], folders: list[list[str]] | None) -> tuple
                 parent = matches[0]
             selected.add(parent)
 
+    def meta_type(uuid: str) -> str:
+        return metadata[uuid].get("type", "")
+
     def chain(uuid: str) -> tuple[list[str], set[str]] | None:
         """Folder names from the library root down to uuid's parent, plus those folders' uuids."""
         path, seen, cur = [], set(), metadata[uuid].get("parent", "")
         while cur != "":
             if cur in seen or cur not in coll:
-                return None  # trashed ancestor, orphan or cycle
+                if skipped is not None and folders is None and meta_type(uuid) == "DocumentType" and (
+                        cur in seen or cur not in metadata):
+                    skipped.append(Doc(uuid, metadata[uuid].get("visibleName") or uuid, [],
+                                       str(metadata[uuid].get("lastModified", ""))))
+                return None  # trashed ancestor (silent), or missing folder / cycle (reported)
             seen.add(cur)
             path.append(coll[cur]["visibleName"])
             cur = coll[cur].get("parent", "")

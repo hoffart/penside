@@ -32,7 +32,7 @@ def cmd_init(args) -> int:
 
 def cmd_sync(args) -> int:
     cfg = config_mod.load()
-    source = LocalSource(Path(args.from_dir)) if args.from_dir else SshSource(cfg.hosts, cfg.identity_file)
+    source = LocalSource(Path(args.from_dir)) if args.from_dir else SshSource(cfg.hosts, cfg.identity_file, pin_host=cfg.usb_host)
     state = sync.run(cfg, source, do_ocr=not args.no_ocr)
     a, s = state.get("last_attempt", {}), state.get("last_success", {})
     if a.get("result") in ("ok", "partial"):

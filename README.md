@@ -46,7 +46,7 @@ Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is alw
    ssh -i ~/.ssh/penside root@10.11.99.1 rm-ssh-over-wlan on
    ```
    Give the tablet a fixed IP in your router and put it in `wifi_host`. A firmware update may switch Wi‑Fi SSH off again: if Wi‑Fi syncs stop after an update, run the command again.
-4. Run a first sync over USB: `penside sync`. This pins the tablet's host key. Wi‑Fi syncs are then verified against the same key.
+4. Run a first sync over USB: `penside sync`. This pins the tablet's host key. Wi‑Fi syncs are then verified against the same key; until a key is pinned, penside refuses to use Wi‑Fi, so it never trusts whatever answers on the network.
 5. Turn on automatic syncing: `penside schedule install` (every 300 s; change it with `--interval`). Remove it with `penside schedule remove`.
 
 ## Commands
@@ -68,7 +68,7 @@ Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is alw
 ~/Penside/notes/<tablet path>/<Title>/original.pdf
 ```
 
-Duplicate titles, and documents named like a folder next to them, get a `--<id8>` suffix. Deleted, trashed, moved-out and renamed notes disappear on the next successful sync. If a sync fails (offline, auth error, a selected folder not found or ambiguous), the previous notes stay untouched and `STATUS.md` says what went wrong. If only some documents fail (a transfer timeout on a large PDF, say), the rest is published: a failed document keeps its last good version, marked in its `note.md` as possibly out of date, or appears as an empty placeholder if it was never synced. It is retried with backoff (5 minutes, doubling up to 6 hours, or at once when it changes on the tablet), and `STATUS.md` lists it.
+Duplicate titles, and documents named like a folder next to them, get a `--<id8>` suffix. Deleted, trashed, moved-out and renamed notes disappear on the next successful sync. If a sync fails (offline, auth error, a selected folder not found or ambiguous), the previous notes stay untouched and `STATUS.md` says what went wrong. If only some documents fail (a transfer timeout on a large PDF, say), the rest is published: a failed document keeps its last good version, marked in its `note.md` as possibly out of date, or appears as an empty placeholder if it was never synced. It is retried with backoff (5 minutes, doubling up to 6 hours, or at once when it changes on the tablet), and `STATUS.md` lists it. Documents whose folder is missing on the tablet (a broken library, not a trashed folder) can't be placed in the tree: they are left out, named in the log and counted in `STATUS.md`.
 
 ## Instructions for agents
 
@@ -120,7 +120,7 @@ claude mcp add --scope user penside -- penside mcp
 ## How it works
 
 - Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of the files of one document that penside reads (its structure, original PDF/EPUB and pages; not thumbnails or caches), using a regex-validated UUID. Transfers are streamed to disk, so large documents don't need much memory. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is.
-- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering. The `notes/` tree is rebuilt only when a document, the folder structure or the mirror itself changed; it is built from copy-on-write clones of the cache, so it takes almost no extra disk space. Each notebook's files carry the time it was last changed on the tablet, so `ls -t` and `find -newer` show what you wrote recently.
+- A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering. The `notes/` tree is rebuilt only when a document, the folder structure or the mirror itself changed; it is built from copy-on-write clones of the cache, so it takes almost no extra disk space, and swapped in with one atomic rename, so readers never find `notes/` missing or half-written. Each `note.md` shows when the notebook was last changed on the tablet (local time), and its files carry that time as their modification time, so `ls -t` and `find -newer` show what you wrote recently.
 - Pages are read with [rmscene](https://github.com/ricklupton/rmscene) and rendered to PNG with the SVG exporter of [rmc](https://github.com/ricklupton/rmc), whose two files are included in `penside/_rmc/` (MIT License) with a fix for pages with eraser strokes. Typed text is extracted directly, and left out of the image used for handwriting OCR, so it isn't repeated as OCR. Handwriting is OCR'd locally with Apple's Live Text engine, or Apple Vision if Live Text is unavailable or `ocr_engine = "vision"` is set (`languages` in the config). Before OCR, strokes are thickened and the page is cropped to the ink; the saved PNG is not changed. Changing `ocr_engine` or `languages` re-OCRs every page on the next sync. Nothing leaves the Mac.
 
 ## Limitations

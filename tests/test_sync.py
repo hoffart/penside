@@ -873,3 +873,104 @@ def test_unreadable_pdf_keeps_ink(env):
     assert state["last_attempt"]["result"] == "ok"
     md = pdf_notes(cfg)
     assert "pages/0001.png" in md and "PDF text" not in md
+
+
+# --- atomic swap, dropped documents, readable dates, USB-first host key ---
+
+def test_swap_dirs_exchanges_in_one_step(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(); b.mkdir()
+    (a / "A").touch(); (b / "B").touch()
+    assert sync._swap_dirs(a, b) is MAC
+    if MAC:
+        assert [p.name for p in a.iterdir()] == ["B"] and [p.name for p in b.iterdir()] == ["A"]
+
+
+def test_rebuild_swaps_without_notes_ever_missing(env, monkeypatch):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    swapped = []
+    real = sync._swap_dirs
+
+    def spy(a, b):
+        ok = real(a, b)
+        swapped.append(ok)
+        assert notes(cfg).is_dir()  # still there right after the swap
+        return ok
+    monkeypatch.setattr(sync, "_swap_dirs", spy)
+    bump(lib, ids["Alpha"], "1800000000000")
+    run(cfg, LocalSource(lib))
+    assert swapped == [MAC]
+    assert "alphacanary" in alpha_md(cfg)
+    assert not (cfg.output_dir / ".notes.building").exists() and not (cfg.output_dir / ".notes.old").exists()
+
+
+def test_rebuild_without_atomic_swap(env, monkeypatch):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    monkeypatch.setattr(sync, "_swap_dirs", lambda a, b: False)
+    bump(lib, ids["Alpha"], "1800000000000")
+    assert run(cfg, LocalSource(lib))["last_attempt"]["result"] == "ok"
+    assert "alphacanary" in alpha_md(cfg)
+    assert not (cfg.output_dir / ".notes.building").exists() and not (cfg.output_dir / ".notes.old").exists()
+
+
+def test_documents_under_missing_folder_are_reported(env, caplog):
+    import logging
+    cfg, lib, ids = env
+    cfg.folders = []
+    lib_ = fixtures.Library(lib)
+    lib_.notebook("Orphan", "0" * 8 + "-0000-0000-0000-" + "0" * 12, [{"typed": "orphancanary"}])
+    gone = lib_.folder("Old stuff", "trash")
+    lib_.notebook("In trashed folder", gone, [{"typed": "trashfoldercanary"}])
+    with caplog.at_level(logging.WARNING):
+        state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["skipped"] == 1  # the orphan, not the trashed folder's document
+    assert any("Orphan" in r.getMessage() and "not mirrored" in r.getMessage() for r in caplog.records)
+    assert "1 document(s) not mirrored" in (cfg.output_dir / "STATUS.md").read_text()
+    text = all_text(notes(cfg))
+    assert "orphancanary" not in text and "trashfoldercanary" not in text
+
+
+def test_no_skipped_line_when_nothing_dropped(env):
+    cfg, lib, _ = env
+    state = run(cfg, LocalSource(lib))
+    assert state["last_success"]["skipped"] == 0
+    assert "not mirrored" not in (cfg.output_dir / "STATUS.md").read_text()
+
+
+def test_note_has_readable_date(env):
+    from datetime import datetime
+    cfg, lib, _ = env
+    run(cfg, LocalSource(lib))
+    expected = datetime.fromtimestamp(1700000000).astimezone().isoformat(timespec="seconds")
+    md = alpha_md(cfg)
+    assert f"- Last modified: {expected}" in md and "- Tablet lastModified: 1700000000000" in md
+
+
+def test_mcp_summary_still_reads_dates(env):
+    from penside.mcp_server import Notes, _summary
+    cfg, lib, _ = env
+    run(cfg, LocalSource(lib))
+    n = Notes(cfg.output_dir)
+    s = _summary(n, notes(cfg) / "Work" / "Projects" / "Alpha plan")
+    assert s["modified"].startswith("2023-11-14T22:13:20") and s["title"] == "Alpha plan"
+
+
+def test_wifi_refused_until_host_key_pinned(env, monkeypatch):
+    cfg, lib, _ = env
+    fake = FakeSsh(lib, reachable=("192.168.1.50",))  # USB unplugged, Wi-Fi up
+    src = SshSource(["10.11.99.1", "192.168.1.50"], Path("/k"), runner=fake, pin_host="10.11.99.1")
+    monkeypatch.setattr(SshSource, "host_key_pinned", staticmethod(lambda: False))
+    with pytest.raises(DeviceError, match="first sync over USB"):
+        src.connect()
+    assert not any("192.168.1.50" in a[-2] for a in fake.calls)  # never even tried
+    monkeypatch.setattr(SshSource, "host_key_pinned", staticmethod(lambda: True))
+    assert src.connect() == "192.168.1.50"
+
+
+def test_usb_may_pin_the_first_time(env, monkeypatch):
+    cfg, lib, _ = env
+    monkeypatch.setattr(SshSource, "host_key_pinned", staticmethod(lambda: False))
+    src = SshSource(["10.11.99.1", "192.168.1.50"], Path("/k"), runner=FakeSsh(lib), pin_host="10.11.99.1")
+    assert src.connect() == "10.11.99.1"

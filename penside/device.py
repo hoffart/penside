@@ -77,11 +77,18 @@ def _parse_metadata_dir(names: list[str], root: Path) -> dict[str, dict]:
     return out
 
 
+HOST_KEY_ALIAS = "rmnotes-tablet"  # USB and Wi-Fi share one pinned host key (old name kept so existing pins stay valid)
+
+
 class SshSource:
-    def __init__(self, hosts: list[str], identity_file: Path, user: str = "root", runner=None):
+    def __init__(self, hosts: list[str], identity_file: Path, user: str = "root", runner=None,
+                 pin_host: str | None = None):
+        """pin_host: the only host over which the tablet's host key may be pinned the first time
+        (USB, a direct cable); other hosts are used only once a key is pinned."""
         self.hosts = hosts
         self.identity_file = identity_file
         self.user = user
+        self.pin_host = pin_host
         self.host: str | None = None
         self._run = runner or self._subprocess_run
 
@@ -94,7 +101,7 @@ class SshSource:
             "-o", "ServerAliveInterval=10",
             "-o", "ServerAliveCountMax=3",
             "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "HostKeyAlias=rmnotes-tablet",  # USB and Wi-Fi share one pinned host key (old name kept so existing pins stay valid)
+            "-o", f"HostKeyAlias={HOST_KEY_ALIAS}",
             f"{self.user}@{host}", command,
         ]
 
@@ -104,10 +111,22 @@ class SshSource:
         p = subprocess.run(args, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         return p.returncode, p.stdout or b"", p.stderr
 
+    @staticmethod
+    def host_key_pinned() -> bool:
+        """Whether known_hosts already holds the tablet's key (under the shared alias)."""
+        try:
+            return subprocess.run(["ssh-keygen", "-F", HOST_KEY_ALIAS], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
     def connect(self) -> str:
         """Pick the first reachable host (USB first, then Wi-Fi)."""
         errors = []
+        unpinned = False
         for host in self.hosts:
+            if self.pin_host and host != self.pin_host and not self.host_key_pinned():
+                unpinned = True  # never trust whatever key answers on the network the first time
+                continue
             try:
                 code, _, err = self._run(self.ssh_args(host, "true"), 15)
             except subprocess.TimeoutExpired:
@@ -120,6 +139,9 @@ class SshSource:
             if "Permission denied" in msg[0] or "Host key verification failed" in msg[0]:
                 raise DeviceError(f"{host}: {msg[0]} (check key setup / host key)")
             errors.append(f"{host}: {msg[0]}")
+        if unpinned:
+            raise DeviceError("the tablet's host key is not pinned yet: run the first sync over USB "
+                              f"({self.pin_host}); Wi-Fi is used after that" + (f" ({'; '.join(errors)})" if errors else ""))
         raise Offline("; ".join(errors) or "no hosts configured")
 
     def _tar(self, command: str, timeout: int, archive: Path) -> None:
