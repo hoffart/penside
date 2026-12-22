@@ -288,6 +288,26 @@ def test_config_folders_parsing():
             parse_folders(bad)
 
 
+# --- result lines of `penside sync` ---
+
+@pytest.mark.parametrize("tty", [False, True])
+def test_sync_result_lines_have_timestamps_in_log(env, monkeypatch, capsys, tty):
+    from penside import cli
+    cfg, lib, _ = env
+    monkeypatch.setattr(cli.config_mod, "load", lambda: cfg)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty, raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: tty, raising=False)
+    stamp = "" if tty else r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} "
+    info, error = ("", "") if tty else ("INFO ", "ERROR ")
+    assert cli.main(["sync", "--no-ocr", "--from-dir", str(lib)]) == 0
+    assert re.match(stamp + info + "ok via local: 4 docs", capsys.readouterr().out)
+    assert cli.main(["sync", "--no-ocr", "--from-dir", str(lib.parent / "missing")]) == 0
+    assert re.match(stamp + info + "offline: ", capsys.readouterr().err)
+    cfg.folders = [["Nope"]]
+    assert cli.main(["sync", "--no-ocr", "--from-dir", str(lib)]) == 1
+    assert re.match(stamp + error + "error: ", capsys.readouterr().err)
+
+
 # --- excluded folders ---
 
 def test_exclude_from_whole_library(env):

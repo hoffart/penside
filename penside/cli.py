@@ -17,6 +17,7 @@ from .device import LocalSource, SshSource
 LABEL = "org.penside.sync"
 PLIST = Path(f"~/Library/LaunchAgents/{LABEL}.plist").expanduser()
 LOG = Path("~/Library/Logs/penside.log").expanduser()
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 
 
 def cmd_init(args) -> int:
@@ -30,6 +31,16 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _print_result(message: str, level: int = logging.INFO, file=None) -> None:
+    """Print a sync result; with a timestamp, like log messages, unless it goes to a terminal
+    (the scheduled job's output is the log file)."""
+    file = file or sys.stdout
+    if not file.isatty():
+        record = logging.LogRecord(__name__, level, __file__, 0, message, None, None)
+        message = logging.Formatter(LOG_FORMAT).format(record)
+    print(message, file=file)
+
+
 def cmd_sync(args) -> int:
     cfg = config_mod.load()
     source = LocalSource(Path(args.from_dir)) if args.from_dir else SshSource(cfg.hosts, cfg.identity_file, pin_host=cfg.usb_host)
@@ -38,14 +49,15 @@ def cmd_sync(args) -> int:
     if a.get("result") in ("ok", "partial"):
         failed = f", {s['failed']} failed" if s.get("failed") else ""
         unchanged = " (unchanged)" if s.get("rebuilt") is False else ""
-        print(f"{a['result']} via {s['host']}: {s['documents']} docs, {s['pages']} pages, "
-              f"{s['changed']} changed, {s['removed']} removed{failed}, {s['seconds']}s → "
-              f"{cfg.output_dir / 'notes'}{unchanged}")
+        _print_result(f"{a['result']} via {s['host']}: {s['documents']} docs, {s['pages']} pages, "
+                      f"{s['changed']} changed, {s['removed']} removed{failed}, {s['seconds']}s → "
+                      f"{cfg.output_dir / 'notes'}{unchanged}")
         if a["result"] == "partial":
-            print(f"partial: {a.get('message', '')}", file=sys.stderr)
+            _print_result(f"partial: {a.get('message', '')}", logging.WARNING, sys.stderr)
         return 0
-    print(f"{a.get('result')}: {a.get('message', '')}", file=sys.stderr)
-    return 0 if a.get("result") == "offline" else 1
+    offline = a.get("result") == "offline"
+    _print_result(f"{a.get('result')}: {a.get('message', '')}", logging.INFO if offline else logging.ERROR, sys.stderr)
+    return 0 if offline else 1
 
 
 def cmd_status(args) -> int:
@@ -143,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     o.set_defaults(func=cmd_ocr_test)
     sub.add_parser("mcp", help="run a read-only MCP server (stdio) for agents").set_defaults(func=cmd_mcp)
     args = p.parse_args(argv)
-    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.WARNING, format=LOG_FORMAT)
     for h in logging.getLogger().handlers:
         h.setLevel(logging.WARNING)  # progress lines go only to the -v handler below
     if getattr(args, "verbose", False):
