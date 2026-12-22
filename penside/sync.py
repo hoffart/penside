@@ -349,7 +349,11 @@ def _sync(cfg: Config, source, do_ocr: bool, state: dict) -> tuple[dict, list[st
     if not metadata:
         raise DeviceError("tablet returned no metadata at all; refusing to treat as empty")
     skipped: list = []
-    docs, empty_folders = resolve(metadata, cfg.folders or None, skipped)
+    unmatched: list = []
+    docs, empty_folders = resolve(metadata, cfg.folders or None, skipped, cfg.exclude, unmatched)
+    for path in unmatched:
+        log.warning("excluded folder %r not found on the tablet; if it was renamed, its notes are now mirrored",
+                    "/".join(path))
     for doc in skipped:
         log.warning("%s [%s]: not mirrored: a folder above it is missing on the tablet", doc.name, doc.uuid[:8])
 

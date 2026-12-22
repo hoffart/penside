@@ -27,9 +27,12 @@ Edit `~/.config/penside/config.toml` and choose what to mirror:
 ```toml
 folders = ["Work", "Personal/Journal"]   # only these folders (and everything below them)
 # folders = []                           # empty or omitted: the whole library, in its tablet folder structure
+exclude = ["Work/Private"]               # optional: leave out these folders (and everything below them)
 ```
 
-Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is always at `notes/Personal/Journal/Day 1/`. Changing `folders` never moves a note.
+Notes keep their full tablet path either way, so `Personal/Journal/Day 1` is always at `notes/Personal/Journal/Day 1/`. Changing `folders` or `exclude` never moves a note.
+
+`exclude` takes full tablet paths, like `folders`, and always wins over it. Excluded notes are never downloaded, and ones mirrored earlier are removed on the next successful sync. `INDEX.md` and `STATUS.md` don't mention what is excluded. **If you rename or move an excluded folder on the tablet, update `exclude` first:** a path that isn't found only logs a warning, so the renamed folder's notes would be mirrored.
 
 **Existing files:** Sync only replaces directories it created, which it marks with `.penside-mirror`. If `output_dir` already contains a `notes/` folder or a `STATUS.md` that penside didn't create, sync stops with an error instead of touching them. Move them aside or choose another `output_dir`. Everything inside a marked mirror is replaced on each successful sync, so don't keep your own files there.
 
@@ -120,7 +123,7 @@ claude mcp add --scope user penside -- penside mcp
 
 ## How it works
 
-- Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of the files of one document that penside reads (its structure, original PDF/EPUB and pages; not thumbnails or caches), using a regex-validated UUID. Transfers are streamed to disk, so large documents don't need much memory. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is.
+- Only two fixed, read-only commands run on the tablet: `tar` of all `*.metadata` files (needed to work out the folder structure; out-of-scope titles are discarded immediately), and `tar` of the files of one document that penside reads (its structure, original PDF/EPUB and pages; not thumbnails or caches), using a regex-validated UUID. Transfers are streamed to disk, so large documents don't need much memory. With `folders` set, only documents in those folders are ever downloaded; with it empty, every live document is. Documents in `exclude` folders are never downloaded.
 - A document is downloaded and re-rendered only when its `lastModified` changes. Rendered pages are cached in `~/Library/Caches/penside`. Raw tablet files are deleted after rendering. The `notes/` tree is rebuilt only when a document, the folder structure or the mirror itself changed; it is built from copy-on-write clones of the cache, so it takes almost no extra disk space, and swapped in with one atomic rename, so readers never find `notes/` missing or half-written. Each `note.md` shows when the notebook was last changed on the tablet (local time), and its files carry that time as their modification time, so `ls -t` and `find -newer` show what you wrote recently.
 - Pages are read with [rmscene](https://github.com/ricklupton/rmscene) and rendered to PNG with the SVG exporter of [rmc](https://github.com/ricklupton/rmc), whose two files are included in `penside/_rmc/` (MIT License) with a fix for pages with eraser strokes. Typed text is extracted directly, and left out of the image used for handwriting OCR, so it isn't repeated as OCR. Handwriting is OCR'd locally with Apple's Live Text engine, or Apple Vision if Live Text is unavailable or `ocr_engine = "vision"` is set (`languages` in the config). Before OCR, strokes are thickened and the page is cropped to the ink; the saved PNG is not changed. Changing `ocr_engine` or `languages` re-OCRs every page on the next sync. Nothing leaves the Mac.
 

@@ -288,6 +288,89 @@ def test_config_folders_parsing():
             parse_folders(bad)
 
 
+# --- excluded folders ---
+
+def test_exclude_from_whole_library(env):
+    cfg, lib, ids = env
+    cfg.folders, cfg.exclude = [], [["Work", "Projects"]]
+    src = LocalSource(lib)
+    assert run(cfg, src)["last_attempt"]["result"] == "ok"
+    assert set(src.fetched) == {ids[k] for k in ("Meeting", "Meeting2", "Diary", "Decoy", "Loose")}
+    text = all_text(cfg.output_dir)  # notes, INDEX.md and STATUS.md
+    assert "zebracanary" in text and "alphacanary" not in text and "Projects" not in text
+    assert not (notes(cfg) / "Work" / "Projects").exists()
+    assert "Work / Empty (empty folder)" in text
+
+
+def test_exclude_matches_full_path(env):
+    cfg, lib, _ = env
+    cfg.folders, cfg.exclude = [], [["Work"]]
+    run(cfg, LocalSource(lib))
+    assert note_paths(cfg) == {"Loose/note.md", "Personal/Diary/note.md", "Personal/Work/Decoy/note.md"}
+
+
+def test_exclude_wins_over_folders(env):
+    cfg, lib, ids = env
+    cfg.exclude = [["Work", "Projects"]]
+    src = LocalSource(lib)
+    run(cfg, src)
+    assert set(src.fetched) == {ids["Meeting"], ids["Meeting2"]}
+    cfg.folders, cfg.exclude = [["Work", "Projects"]], [["Work"]]
+    assert run(cfg, LocalSource(lib))["last_success"]["documents"] == 0
+
+
+def test_new_exclude_removes_notes_and_cache(env):
+    cfg, lib, ids = env
+    run(cfg, LocalSource(lib))
+    assert "alphacanary" in all_text(notes(cfg))
+    cfg.exclude = [["Work", "Projects"]]
+    src = LocalSource(lib)
+    assert run(cfg, src)["last_success"]["removed"] == 2
+    assert src.fetched == [] and "alphacanary" not in all_text(notes(cfg))
+    assert not any((cfg.cache_dir / "derived" / ids[k]).exists() for k in ("Alpha", "Spec"))
+
+
+def test_unknown_exclude_warns_and_continues(env, caplog):
+    cfg, lib, _ = env
+    cfg.exclude = [["Work", "Nope"]]
+    state = run(cfg, LocalSource(lib))
+    assert state["last_attempt"]["result"] == "ok" and state["last_success"]["documents"] == 4
+    assert any("'Work/Nope' not found" in r.getMessage() for r in caplog.records)
+    assert "Nope" not in all_text(cfg.output_dir)
+
+
+def test_exclude_covers_all_folders_with_that_path(env, caplog):
+    cfg, lib, ids = env
+    lib_ = fixtures.Library(lib)
+    twin = lib_.folder("Projects", ids["Work"], key="twin")
+    lib_.notebook("Twin", twin, [{"typed": "twincanary"}])
+    cfg.exclude = [["Work", "Projects"]]
+    assert run(cfg, LocalSource(lib))["last_success"]["documents"] == 2
+    assert "twincanary" not in all_text(notes(cfg)) and not caplog.records
+
+
+def test_folder_with_only_excluded_content_is_not_called_empty(env):
+    cfg, lib, _ = env
+    cfg.folders, cfg.exclude = [], [["Outer", "Private"]]
+    lib_ = fixtures.Library(lib)
+    lib_.notebook("Secret", lib_.folder("Private", lib_.folder("Outer")), [{"typed": "secretcanary"}])
+    run(cfg, LocalSource(lib))
+    index = (notes(cfg) / "INDEX.md").read_text()
+    assert "Outer" not in index and "Work / Empty (empty folder)" in index
+
+
+def test_config_exclude(tmp_path):
+    from penside import config
+    toml = tmp_path / "config.toml"
+    toml.write_text("folders = []\n")
+    assert config.load(toml).exclude == []
+    toml.write_text('exclude = ["Work/Private", ["A", "B"]]\n')
+    assert config.load(toml).exclude == [["Work", "Private"], ["A", "B"]] and config.load(toml).folders == []
+    assert parse_folders({"exclude": "Work"}, "exclude") == [["Work"]]
+    with pytest.raises(ValueError, match="'exclude'"):
+        parse_folders({"exclude": [""]}, "exclude")
+
+
 # --- ssh transport, with a fake ssh that serves tar output from the fixture dir ---
 
 class FakeSsh:

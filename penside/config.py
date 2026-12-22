@@ -12,6 +12,7 @@ CONFIG_PATH = Path(os.environ.get("PENSIDE_CONFIG", "~/.config/penside/config.to
 EXAMPLE = """\
 # penside configuration
 folders = ["Work"]              # tablet folders to mirror ("Work/Projects" for nested); [] or omit = whole library
+# exclude = ["Work/Private"]    # tablet folders to leave out, with everything below them
 usb_host = "10.11.99.1"
 wifi_host = ""                  # e.g. "192.168.1.50" (fixed IP); empty = USB only
 identity_file = "~/.ssh/penside"
@@ -24,6 +25,7 @@ ocr_engine = "livetext"         # "livetext" (Apple Live Text, better on handwri
 @dataclass
 class Config:
     folders: list[list[str]] = field(default_factory=list)  # tablet paths; [] = whole library
+    exclude: list[list[str]] = field(default_factory=list)  # tablet paths left out, even inside `folders`
     usb_host: str = "10.11.99.1"
     wifi_host: str = ""
     identity_file: Path = Path("~/.ssh/penside").expanduser()
@@ -37,20 +39,21 @@ class Config:
         return [h for h in (self.usb_host, self.wifi_host) if h]
 
 
-def parse_folder(value) -> list[str]:
+def parse_folder(value, key: str = "folders") -> list[str]:
     parts = value.split("/") if isinstance(value, str) else list(value)
     parts = [p.strip() for p in parts if isinstance(p, str) and p.strip()]
     if not parts:
-        raise ValueError("config: 'folders' entries must name a tablet folder (use an empty list for the whole library)")
+        hint = " (use an empty list for the whole library)" if key == "folders" else ""
+        raise ValueError(f"config: {key!r} entries must name a tablet folder{hint}")
     return parts
 
 
-def parse_folders(data: dict) -> list[list[str]]:
-    """Tablet folders to mirror; [] means the whole library."""
-    raw = data.get("folders", [])
+def parse_folders(data: dict, key: str = "folders") -> list[list[str]]:
+    """Tablet folder paths listed under `key`: "folders" to mirror ([] = whole library) or "exclude"."""
+    raw = data.get(key, [])
     if isinstance(raw, str):
         raw = [raw]
-    return [parse_folder(f) for f in raw]
+    return [parse_folder(f, key) for f in raw]
 
 
 def load(path: Path | None = None) -> Config:
@@ -58,7 +61,7 @@ def load(path: Path | None = None) -> Config:
     if not path.exists():
         raise FileNotFoundError(f"No config at {path}. Run `penside init` to create one.")
     data = tomllib.loads(path.read_text())
-    cfg = Config(folders=parse_folders(data))
+    cfg = Config(folders=parse_folders(data), exclude=parse_folders(data, "exclude"))
     for key in ("usb_host", "wifi_host"):
         if key in data:
             setattr(cfg, key, str(data[key]).strip())
