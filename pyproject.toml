@@ -1,6 +1,6 @@
 [project]
 name = "penside"
-version = "0.12.0"
+version = "0.13.0"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 description = "One-way reMarkable 2 folder mirror for local agents"
